@@ -94,8 +94,9 @@ describe('local Telegram to reader integration', () => {
     expect(articles).toHaveLength(1);
     const articleId = articles[0].id;
     const detailResponse = await localApp.fetch(new Request(`${origin}/api/articles/${articleId}`, { headers: { host } }), env);
-    const detail = await detailResponse.json() as { originalUrl: string; document: { blocks: { text?: string }[] } };
+    const detail = await detailResponse.json() as { originalUrl: string; sourceName: string; document: { blocks: { text?: string }[] } };
     expect(detail.originalUrl).toBe(submittedUrl);
+    expect(detail.sourceName).toBe('Telegram');
     expect(detail.document.blocks.map((block) => block.text).filter(Boolean).join('\n\n')).toBe(suppliedText);
 
     const originalResponse = await localApp.fetch(new Request(`${origin}/api/articles/${articleId}/source/telegram`, { headers: { host } }), env);

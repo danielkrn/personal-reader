@@ -70,7 +70,9 @@ export async function publishSource(env: Env, jobId: string, payload: Payload, n
   let canonicalUrl = typeof payload.canonicalUrl === 'string' ? payload.canonicalUrl : null;
   if (canonicalUrl) { try { const parsed = new URL(canonicalUrl); if (!['http:', 'https:'].includes(parsed.protocol) || parsed.username || parsed.password) return 'invalid'; canonicalUrl = parsed.href; } catch { return 'invalid'; } }
   const title = inferTitle(document, finalUrl);
-  let fallbackSourceName = 'Telegram'; try { if (lease.submittedUrl) fallbackSourceName = new URL(lease.submittedUrl).hostname; } catch { /* retain generic attribution */ }
+  let fallbackSourceName = 'Telegram';
+  const isLinkedCapture = ['fetched_link', 'supplied_fallback', 'blocked_link'].includes(document.captureKind ?? '');
+  try { if (isLinkedCapture && lease.submittedUrl) fallbackSourceName = new URL(lease.submittedUrl).hostname; } catch { /* retain generic attribution */ }
   const sourceName = typeof payload.sourceName === 'string' && payload.sourceName.trim() ? payload.sourceName.trim().slice(0, 160) : fallbackSourceName;
   const author = typeof payload.author === 'string' && payload.author.trim() ? payload.author.trim().slice(0, 200) : document.sourceMetadata?.author ?? null;
   const publishedAt = typeof payload.publishedAt === 'string' ? payload.publishedAt : document.sourceMetadata?.publishedAt ?? null;

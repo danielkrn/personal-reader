@@ -69,7 +69,16 @@ async function main() {
       // Do not ACK the pairing update here: getUpdates(offset) would discard every older
       // queued update. The bridge will process the backlog in order, then skip this exact ID.
       await writeLocalTelegramConfig({ botToken: token, allowedSenderIds: [ownerId], pairingUpdateId: update.update_id }, configPath);
+      try {
+        await telegramApi(token, 'sendMessage', {
+          chat_id: update.message.chat.id,
+          text: 'Paired. Start Personal Reader on your laptop, then send me a link or forward a post.',
+        }, fetch, AbortSignal.timeout(2_000));
+      } catch {
+        // The local pairing config is already saved; a Telegram reply is only a courtesy.
+      }
       console.log('Private Telegram chat paired. Owner ID and pairing update ID saved to ignored .reader-data/local-telegram.json. Pending article updates remain queued for the local bridge.');
+      console.log('Next: run npm run local to start Personal Reader and its Telegram bridge.');
       return;
     }
     if (messages.length >= 100) throw new Error('At least 100 older Telegram updates are queued ahead of pairing. Setup left them untouched; process or inspect the backlog before rerunning pairing.');
