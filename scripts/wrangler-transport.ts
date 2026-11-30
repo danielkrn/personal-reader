@@ -13,7 +13,7 @@ export async function withWranglerConfig(accountId:string,bucket:string,work:(co
   const d1=options.includeD1===false?undefined:original.d1_databases?.[0];if(options.includeD1!==false&&(!d1||!d1.database_id||d1.database_id.includes('REPLACE_WITH')))throw new Error('Configure the source D1 database ID in wrangler.jsonc first');
   const context=await mkdtemp(join(tmpdir(),'personal-reader-wrangler-'));
   const configPath=join(context,'wrangler.jsonc');
-  const config={name:original.name??'personal-reader-operator',compatibility_date:original.compatibility_date??'2026-11-30',account_id:accountId,...(d1?{d1_databases:[d1]}:{}),r2_buckets:[{binding:'ARTICLE_FILES',bucket_name:bucket}]};
+  const config={name:original.name??'personal-reader-operator',compatibility_date:original.compatibility_date??'2026-06-10',account_id:accountId,...(d1?{d1_databases:[d1]}:{}),r2_buckets:[{binding:'ARTICLE_FILES',bucket_name:bucket}]};
   await writeFile(configPath,JSON.stringify(config));
   try{await work(configPath);}finally{await rm(context,{recursive:true,force:true});}
 }
