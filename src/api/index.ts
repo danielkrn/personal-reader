@@ -9,12 +9,15 @@ import { listUnpublishedCaptures } from './captures.ts';
 
 const jsonError = (error: string, status: number) => Response.json({ error }, { status });
 
-const app = {
+export type RequestAuthorizer = (request: Request, env: Env) => Promise<Response | null>;
+
+export function createApp(authorize: RequestAuthorizer = accessResponse) {
+  return {
   async fetch(request: Request, env: Env): Promise<Response> {
     const url = new URL(request.url);
     if (url.pathname === '/api/telegram' && request.method === 'POST') return receiveTelegram(request, env);
     if (url.pathname.startsWith('/api/processor/')) return handleProcessorRoute(request, env, url.pathname);
-    const denial = await accessResponse(request, env);
+    const denial = await authorize(request, env);
     if (denial) return denial;
     if (url.pathname === '/api/articles' && request.method === 'GET') {
       const includeArchived = url.searchParams.get('includeArchived') === 'true';
@@ -78,5 +81,8 @@ const app = {
     if (url.pathname.startsWith('/api/')) return jsonError('Not found', 404);
     return env.ASSETS.fetch(request);
   },
-};
+  };
+}
+
+const app = createApp();
 export default app;

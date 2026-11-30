@@ -27,6 +27,23 @@ function response(body: unknown, status = 200) { return Promise.resolve(new Resp
 async function mount(width: number) {
   Object.defineProperty(window, 'innerWidth', { configurable: true, value: width });
   window.scrollTo = vi.fn();
+  // JSDOM's real RAF uses a timer, so host load can delay the start of Reader's
+  // 200ms restoration guard beyond fixed 220ms test waits. Flush one frame in a
+  // microtask to keep this harness deterministic without changing app timing.
+  let nextFrameId = 0;
+  const pendingFrames = new Map<number, FrameRequestCallback>();
+  vi.stubGlobal('requestAnimationFrame', (callback: FrameRequestCallback) => {
+    const id = ++nextFrameId;
+    pendingFrames.set(id, callback);
+    queueMicrotask(() => {
+      const frame = pendingFrames.get(id);
+      if (!frame) return;
+      pendingFrames.delete(id);
+      frame(performance.now());
+    });
+    return id;
+  });
+  vi.stubGlobal('cancelAnimationFrame', (id: number) => { pendingFrames.delete(id); });
   host = document.createElement('div'); document.body.append(host); root = createRoot(host);
   const requests: { url: string; method: string; body?: any }[] = [];
   const preferences = { bookmarked: false, assessmentsVisible: true, archived: false, categoryId: 'cat-work', topics: ['Design'], manualOrder: 0, readingPosition: summaries[0].readingPosition };

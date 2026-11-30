@@ -6,7 +6,11 @@ Product requirements are in [docs/product-spec.md](docs/product-spec.md); visual
 
 ## Local development
 
-Use Node.js 24.14.0 or newer. Run `npm ci`, `npm run test`, `npm run test:ui`, and `npm run build`. `npm run dev` starts Vite; the application API and assets run through the Worker. Local UI mocks do not replace a configured Cloudflare environment.
+Use Node.js 24.14.0 or newer. Run `npm ci` and `npm run local` to build the app, apply migrations to a persistent local D1 database, start the Worker on `http://127.0.0.1:8787`, and run the real capture processor. The app seeds two clearly labeled synthetic posts through the same Telegram intake route used in production. No Cloudflare, Telegram, or model credentials are used; cleanup, fact checking, and cloud backups stay off.
+
+Stop both local processes with Ctrl-C. Local D1/R2 state and random local-only webhook/processor secrets live under the ignored `.reader-data/` directory. Do not expose this loopback-only development server through a tunnel or public network. To try content while it is running, use `npm run local:capture -- https://example.com/article` or `npm run local:capture -- '/post Your supplied text here'`. URL capture fetches the source from your laptop; `/post` saves the supplied text as provided. The processor and reader UI run locally. Local mode does not exercise Cloudflare Access, hosted D1/R2, Telegram delivery, backups, or model analysis.
+
+Run `npm run test`, `npm run test:ui`, and `npm run build` for local checks. `npm run dev` starts Vite alone and does not provide the Worker API.
 
 ## Private deployment
 

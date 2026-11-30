@@ -1,0 +1,18 @@
+{
+  "$schema": "node_modules/wrangler/config-schema.json",
+  "name": "personal-reader-local",
+  "main": "src/api/local.ts",
+  "compatibility_date": "2026-11-30",
+  "assets": {
+    "directory": "./dist",
+    "binding": "ASSETS",
+    "not_found_handling": "single-page-application",
+    "run_worker_first": true
+  },
+  "d1_databases": [
+    { "binding": "DB", "database_name": "personal-reader-local", "database_id": "local-only-database", "migrations_dir": "migrations" }
+  ],
+  "r2_buckets": [
+    { "binding": "ARTICLE_FILES", "bucket_name": "personal-reader-local-files" }
+  ]
+}

@@ -7,6 +7,8 @@
     "dev": "vite",
     "build": "tsc --noEmit && vite build",
     "processor": "vite-node src/processor/cli.ts",
+    "local": "node scripts/local-cli.mjs",
+    "local:capture": "node scripts/local-capture.mjs",
     "backup": "vite-node scripts/backup-cli.ts",
     "restore": "vite-node scripts/restore-cli.ts",
     "eval:cleanup": "vite-node src/processor/evaluate.ts",
