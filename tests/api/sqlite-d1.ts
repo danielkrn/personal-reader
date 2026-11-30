@@ -4,6 +4,7 @@ import { resolve } from 'node:path';
 
 export class SQLiteD1 {
   private db = new DatabaseSync(':memory:');
+  reportTotalChanges = false;
   constructor() {
     this.db.exec(readFileSync(resolve(process.cwd(), 'migrations/0001.sql'), 'utf8'));
     this.db.exec(readFileSync(resolve(process.cwd(), 'migrations/0002_capture_raw_telegram_update.sql'), 'utf8'));
@@ -30,8 +31,14 @@ export class SQLiteD1 {
     this.db.exec('BEGIN');
     try {
       const results = statements.map((statement) => {
+        const before = this.reportTotalChanges
+          ? Number((this.db.prepare('SELECT total_changes() AS count').get() as { count: number }).count)
+          : 0;
         const result = this.db.prepare(statement._sql).run(...statement._values() as never[]);
-        return { meta: { changes: Number(result.changes) } };
+        const changes = this.reportTotalChanges
+          ? Number((this.db.prepare('SELECT total_changes() AS count').get() as { count: number }).count) - before
+          : Number(result.changes);
+        return { meta: { changes } };
       });
       this.db.exec('COMMIT');
       return results;

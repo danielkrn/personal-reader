@@ -20,7 +20,7 @@ async function main() {
   const response = await fetch(`${workerUrl}/api/telegram`, {
     method: 'POST',
     headers: { 'content-type': 'application/json', 'x-telegram-bot-api-secret-token': secrets.telegramWebhookSecret },
-    body: JSON.stringify({ update_id: updateId, message: { message_id: randomInt(1, 2_000_000_000), from: { id: 731900001 }, chat: { id: 731900001, type: 'private' }, text } }),
+    body: JSON.stringify({ update_id: updateId, message: { message_id: randomInt(1, 2_000_000_000), from: { id: 731900001 }, chat: { id: 731900001, type: 'local' }, text } }),
   });
   const result = await response.json().catch(() => ({}));
   if (!response.ok) throw new Error(`Local capture failed (${response.status}): ${result.error ?? 'Worker unavailable'}`);

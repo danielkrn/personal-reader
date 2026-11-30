@@ -4,6 +4,7 @@ import { spawn, spawnSync } from 'node:child_process';
 import { createConnection } from 'node:net';
 import { dirname, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { readLocalTelegramConfig } from './local-telegram.mjs';
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 const dataDir = resolve(root, '.reader-data');
@@ -40,7 +41,7 @@ function run(command, args, env = safeEnv()) {
   if (result.status !== 0) throw new Error(`${command} exited with status ${result.status ?? 'unknown'}`);
 }
 
-async function localSecrets() {
+async function localSecrets(telegramConfig) {
   await mkdir(dataDir, { recursive: true, mode: 0o700 });
   let secrets;
   try { secrets = JSON.parse(await readFile(secretsPath, 'utf8')); }
@@ -49,10 +50,12 @@ async function localSecrets() {
     secrets = { telegramWebhookSecret: randomBytes(32).toString('hex'), processorToken: randomBytes(32).toString('hex') };
   }
   await writeFile(secretsPath, `${JSON.stringify(secrets, null, 2)}\n`, { mode: 0o600 });
+  const allowedSenders = [...new Set([String(senderId), ...(telegramConfig?.allowedSenderIds ?? [])])].join(',');
   await writeFile(envPath, [
     `TELEGRAM_WEBHOOK_SECRET=${secrets.telegramWebhookSecret}`,
-    `TELEGRAM_ALLOWED_SENDERS=${senderId}`,
+    `TELEGRAM_ALLOWED_SENDERS=${allowedSenders}`,
     `PROCESSOR_TOKEN=${secrets.processorToken}`,
+    ...(telegramConfig ? [`TELEGRAM_BOT_TOKEN=${telegramConfig.botToken}`] : []),
     '',
   ].join('\n'), { mode: 0o600 });
   return secrets;
@@ -99,7 +102,7 @@ async function submitUpdate(secret, update) {
   const response = await fetch(`${workerUrl}/api/telegram`, {
     method: 'POST',
     headers: { 'content-type': 'application/json', 'x-telegram-bot-api-secret-token': secret },
-    body: JSON.stringify({ update_id: update.update_id, message: { message_id: update.message_id, from: { id: senderId }, chat: { id: senderId, type: 'private' }, text: update.text } }),
+    body: JSON.stringify({ update_id: update.update_id, message: { message_id: update.message_id, from: { id: senderId }, chat: { id: senderId, type: 'local' }, text: update.text } }),
   });
   if (!response.ok) throw new Error(`Local demo intake failed (${response.status}): ${await response.text()}`);
   return response.json();
@@ -107,7 +110,8 @@ async function submitUpdate(secret, update) {
 
 async function main() {
   await assertPortFree();
-  await localSecrets();
+  const telegramConfig = await readLocalTelegramConfig();
+  const secrets = await localSecrets(telegramConfig);
   run('npm', ['run', 'build']);
   run('node_modules/.bin/wrangler', ['d1', 'migrations', 'apply', 'personal-reader-local', '--local', '--persist-to', stateDir, '--config', resolve(root, 'wrangler.local.jsonc'), '--env-file', envPath], safeEnv({ CI: 'true' }));
 
@@ -116,8 +120,9 @@ async function main() {
     '--config', resolve(root, 'wrangler.local.jsonc'), '--persist-to', stateDir, '--env-file', envPath, '--show-interactive-dev-session=false',
   ], { cwd: root, env: safeEnv(), stdio: 'inherit' });
   const processor = { child: null };
+  const telegram = { child: null };
   let workerStartError = null;
-  const stop = () => { terminate(processor.child); terminate(worker); };
+  const stop = () => { terminate(telegram.child); terminate(processor.child); terminate(worker); };
   process.once('SIGINT', stop);
   process.once('SIGTERM', stop);
   worker.once('exit', (code) => { if (code && code !== 0) process.exitCode = code; terminate(processor.child); });
@@ -125,11 +130,12 @@ async function main() {
 
   try {
     await waitForWorker(worker, () => workerStartError);
-    const secrets = JSON.parse(await readFile(secretsPath, 'utf8'));
-    for (const update of seedUpdates) {
-      const result = await submitUpdate(secrets.telegramWebhookSecret, update);
-      if (result.duplicate) console.log(`Demo sample already present: ${update.message_id}`);
-      else console.log(`Added synthetic demo sample: ${update.message_id}`);
+    if (!telegramConfig) {
+      for (const update of seedUpdates) {
+        const result = await submitUpdate(secrets.telegramWebhookSecret, update);
+        if (result.duplicate) console.log(`Demo sample already present: ${update.message_id}`);
+        else console.log(`Added synthetic demo sample: ${update.message_id}`);
+      }
     }
     processor.child = spawn('node_modules/.bin/vite-node', ['src/processor/cli.ts'], {
       cwd: root,
@@ -138,7 +144,16 @@ async function main() {
     });
     processor.child.once('exit', (code) => { if (code && code !== 0) process.exitCode = code; terminate(worker); });
     processor.child.once('error', (error) => { console.error(`Could not start local processor: ${error.message}`); process.exitCode = 1; terminate(worker); });
-    console.log(`\nPersonal Reader is available at ${workerUrl}\nUse Ctrl-C to stop the local Worker and processor.\nTry: npm run local:capture -- https://example.com/article\nOr:  npm run local:capture -- /post Your note here`);
+    if (telegramConfig) {
+      telegram.child = spawn(process.execPath, [resolve(root, 'scripts/local-telegram.mjs')], {
+        cwd: root,
+        env: safeEnv({ READER_TELEGRAM_WEBHOOK_SECRET: secrets.telegramWebhookSecret }),
+        stdio: 'inherit',
+      });
+      telegram.child.once('exit', (code) => { if (code && code !== 0) console.error('Local Telegram bridge stopped; the Reader and synthetic local captures remain available.'); });
+      telegram.child.once('error', (error) => console.error(`Could not start local Telegram bridge: ${error.message}`));
+    }
+    console.log(`\nPersonal Reader is available at ${workerUrl}\nUse Ctrl-C to stop the local Worker, processor${telegramConfig ? ', and Telegram bridge' : ''}.\nTry: npm run local:capture -- https://example.com/article\nOr:  npm run local:capture -- /post Your note here${telegramConfig ? '' : '\nTo enable real Telegram intake later: npm run local:telegram:setup'}`);
     await new Promise((resolve) => {
       const done = () => resolve();
       worker.once('exit', done);

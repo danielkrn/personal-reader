@@ -151,8 +151,14 @@ export async function publishSource(env: Env, jobId: string, payload: Payload, n
       WHERE id = ? AND status = 'processing' AND lease_token = ? AND lease_expires_at > ?`)
       .bind(inputHash, time, jobId, payload.leaseToken, time);
     if (!('batch' in env.DB) || typeof (env.DB as unknown as { batch?: unknown }).batch !== 'function') return 'unavailable';
-    const results = await (env.DB as unknown as { batch(statements: unknown[]): Promise<{ meta?: { changes?: number } }[]> }).batch([capture, finish]);
-    return (results?.[1]?.meta?.changes ?? 0) === 1 ? 'source_storage_limit' : 'stale';
+    await (env.DB as unknown as { batch(statements: unknown[]): Promise<{ meta?: { changes?: number } }[]> }).batch([capture, finish]);
+    // Workerd/Miniflare may include SQLite FTS trigger changes in the reported count.
+    // Verify the committed archive state instead of assuming exactly one changed row.
+    const archived = await env.DB.prepare(`SELECT j.id FROM jobs j JOIN captures c ON c.id = j.capture_id
+      WHERE j.id = ? AND j.capture_id = ? AND j.stage = 'capture' AND j.status = 'failed'
+        AND j.error_code = 'source_storage_limit' AND j.input_hash = ? AND c.source_archive_object_key = ?`)
+      .bind(jobId, captureId, inputHash, archiveKey).first<{ id: string }>();
+    return archived ? 'source_storage_limit' : 'stale';
   }
   const timestamp = (clock?.() ?? now).toISOString();
   const incompleteness = document.completeness === 'incomplete' || document.blocks.length === 0;
@@ -194,8 +200,18 @@ export async function publishSource(env: Env, jobId: string, payload: Payload, n
     .bind(`cleanup-${revisionId}`, articleId, captureId, revisionId, inputHash, cleanupPolicySnapshot, incompleteness ? 1 : 0, jobId, articleId, revisionId, inputHash, articleId, revisionId);
   const statements = [article, version, pointer, capture, finish, cleanup];
   if (!('batch' in env.DB) || typeof (env.DB as unknown as { batch?: unknown }).batch !== 'function') return 'unavailable';
-  const results = await (env.DB as unknown as { batch(statements: unknown[]): Promise<{ meta?: { changes?: number } }[]> }).batch(statements);
-  return (results[4]?.meta?.changes ?? 0) === 1 ? 'ok' : 'stale';
+  await (env.DB as unknown as { batch(statements: unknown[]): Promise<{ meta?: { changes?: number } }[]> }).batch(statements);
+  // D1-compatible runtimes can report total_changes, including trigger writes, for a
+  // statement in a batch. The finished job and its immutable version are authoritative.
+  const expectedStatus = incompleteness ? 'incomplete' : 'ready';
+  const published = await env.DB.prepare(`SELECT j.id FROM jobs j
+    WHERE j.id = ? AND j.capture_id = ? AND j.stage = 'capture' AND j.status = ?
+      AND j.article_id = ? AND j.revision_id = ? AND j.input_hash = ?
+      AND EXISTS (SELECT 1 FROM article_versions v WHERE v.id = j.revision_id
+        AND v.article_id = j.article_id AND v.capture_id = j.capture_id AND v.input_hash = j.input_hash)
+      AND EXISTS (SELECT 1 FROM captures c WHERE c.id = j.capture_id AND c.raw_object_key = ?)`)
+    .bind(jobId, captureId, expectedStatus, articleId, revisionId, inputHash, rawKey).first<{ id: string }>();
+  return published ? 'ok' : 'stale';
 }
 
 export async function readCaptureArchive(env: Env, captureId: string, kind: 'manifest'|'telegram'|'raw'|'document'|`image/${string}`='manifest'): Promise<Response> {

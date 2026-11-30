@@ -242,13 +242,27 @@ describe('immutable source publication and object retrieval', () => {
   });
 
   it('runs the live-lease HTTP capture handler through SQLite and publishes before cleanup', async () => {
+    // Workerd/Miniflare reports total SQLite changes, including FTS trigger writes.
+    env.DB.reportTotalChanges = true;
+    let finishChangeCount: number | undefined;
+    const nativeBatch = env.DB.batch.bind(env.DB);
+    env.DB.batch = async (statements) => {
+      const results = await nativeBatch(statements);
+      const finishIndex = statements.findIndex((statement) => statement._sql.includes('UPDATE jobs SET status = ?, article_id = ?'));
+      if (finishIndex >= 0) finishChangeCount = results[finishIndex]?.meta?.changes;
+      return results;
+    };
     const rawUpdate = JSON.stringify({ update_id: 71, message: { message_id: 9, text: 'Café 😀\n\nRepeated text.' } });
     await env.DB.prepare(`INSERT INTO captures (id, captured_at, forwarded_text, raw_update_json)
       VALUES ('int-capture', '2026-11-30T00:00:00Z', 'Café 😀\n\nRepeated text.', ? )`).bind(rawUpdate).run();
     await env.DB.prepare("INSERT INTO jobs (id, capture_id, stage, status, created_at) VALUES ('int-job', 'int-capture', 'capture', 'queued', '2026-11-30T00:00:00Z')").run();
+    const sourceResponses: number[] = [];
     const fetcher: typeof fetch = async (input, init) => {
       const request = new Request(input, init);
-      return handleProcessorRoute(request, env, new URL(request.url).pathname);
+      const path = new URL(request.url).pathname;
+      const response = await handleProcessorRoute(request, env, path);
+      if (path.endsWith('/source')) sourceResponses.push(response.status);
+      return response;
     };
     const client = createHttpProcessorClient('https://reader.test', 'processor-secret', fetcher);
     const controller = new AbortController();
@@ -264,6 +278,8 @@ describe('immutable source publication and object retrieval', () => {
     expect((await env.DB.prepare("SELECT status FROM jobs WHERE id = 'int-job'").first<{ status: string }>())?.status).toBe('ready');
     expect((await env.DB.prepare("SELECT status FROM jobs WHERE stage = 'cleanup'").first<{ status: string }>())?.status).toBe('queued');
     expect(env.files.size).toBe(3);
+    expect(finishChangeCount).toBeGreaterThan(1);
+    expect(sourceResponses).toEqual([200]);
   });
 
   it('backfills nullable source addresses while preserving immutable trigger coverage', () => {

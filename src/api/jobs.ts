@@ -1,5 +1,6 @@
 import type { Env, JobLease } from '../shared/contracts.ts';
 import { processorAuth, proxyTelegramMedia } from './telegram.ts';
+import { repairCaptureFeedback, syncCaptureFeedback } from './telegram-feedback.ts';
 import { publishSource } from './source.ts';
 import { FACT_CHECK_POLICY_VERSION, FACT_CHECK_PROMPT_HASH, FACT_CHECK_PROMPT_VERSION } from '../shared/reader-policy.ts';
 
@@ -178,7 +179,10 @@ export async function handleProcessorRoute(request: Request, env: Env, path: str
     const payload = await body(request);
     if (!payload) return jsonError('Invalid JSON', 400);
     const stages = Array.isArray(payload.stages) && payload.stages.every((stage) => typeof stage === 'string') ? payload.stages as string[] : undefined;
-    return Response.json(await claimJob(env, now, crypto.randomUUID(), stages), { headers: { 'cache-control': 'no-store' } });
+    const lease = await claimJob(env, now, crypto.randomUUID(), stages);
+    if (lease?.stage === 'capture' && lease.captureId) await syncCaptureFeedback(env, lease.captureId).catch(() => undefined);
+    else if (!lease) await repairCaptureFeedback(env).catch(() => undefined);
+    return Response.json(lease, { headers: { 'cache-control': 'no-store' } });
   }
   const media = path.match(/^\/api\/processor\/captures\/([A-Za-z0-9_-]+)\/media\/([^/]+)$/);
   if (media && request.method === 'GET') return proxyTelegramMedia(request, env, media[1], decodeURIComponent(media[2]));
@@ -211,6 +215,12 @@ export async function handleProcessorRoute(request: Request, env: Env, path: str
     const payload = await body(request);
     if (!payload) return jsonError('Invalid JSON', 400);
     const result = await publishSource(env, source[1], payload, now, () => new Date());
+    if ((result === 'ok' || result === 'source_storage_limit') && env.TELEGRAM_BOT_TOKEN?.trim()) {
+      try {
+        const capture = await env.DB.prepare("SELECT capture_id AS captureId FROM jobs WHERE id = ? AND stage = 'capture'").bind(source[1]).first<{ captureId: string | null }>();
+        if (capture?.captureId) await syncCaptureFeedback(env, capture.captureId);
+      } catch { /* Telegram feedback is best effort after source publication. */ }
+    }
     return result === 'ok' ? Response.json({ ok: true }) : result === 'source_storage_limit' ? Response.json({ ok: true, status: 'failed', errorCode: 'source_storage_limit', archiveAvailable: true }) : jsonError(result === 'invalid' ? 'Invalid source publication' : result === 'unavailable' ? 'Source storage is not configured' : 'Lease is stale', result === 'invalid' ? 400 : result === 'unavailable' ? 503 : 409);
   }
   const match = path.match(/^\/api\/processor\/jobs\/([A-Za-z0-9_-]+)\/(heartbeat|complete|fail)$/);
@@ -223,7 +233,14 @@ export async function handleProcessorRoute(request: Request, env: Env, path: str
   if (match[2] === 'fail') {
     const code = typeof payload.errorCode === 'string' ? payload.errorCode : 'processing_failed';
     const seconds = typeof payload.retryAfterSeconds === 'number' ? payload.retryAfterSeconds : undefined;
-    return await failJob(env, match[1], token, code, seconds, now) ? Response.json({ ok: true }) : jsonError('Lease is stale', 409);
+    const accepted = await failJob(env, match[1], token, code, seconds, now);
+    if (accepted && env.TELEGRAM_BOT_TOKEN?.trim()) {
+      try {
+        const capture = await env.DB.prepare("SELECT capture_id AS captureId FROM jobs WHERE id = ? AND stage = 'capture'").bind(match[1]).first<{ captureId: string | null }>();
+        if (capture?.captureId) await syncCaptureFeedback(env, capture.captureId);
+      } catch { /* Telegram feedback is best effort after a failure was recorded. */ }
+    }
+    return accepted ? Response.json({ ok: true }) : jsonError('Lease is stale', 409);
   }
   if (typeof payload.revisionId !== 'string' || typeof payload.inputHash !== 'string' || typeof payload.runId !== 'string') return jsonError('Completion envelope is incomplete', 400);
   if (payload.result === undefined) return jsonError('Completion result is required', 400);

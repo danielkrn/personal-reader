@@ -1,5 +1,6 @@
 import type { Env } from '../shared/contracts.ts';
 import { imageSignature } from '../shared/images.ts';
+import { sendCaptureReceived } from './telegram-feedback.ts';
 
 type TelegramMessage = {
   message_id?: number;
@@ -60,6 +61,8 @@ export async function receiveTelegram(request: Request, env: Env, now = new Date
   const senderId = message.from?.id ?? message.chat?.id;
   const allowed = new Set(env.TELEGRAM_ALLOWED_SENDERS.split(',').map((value) => value.trim()).filter(Boolean));
   if (senderId === undefined || !allowed.has(String(senderId))) return jsonError('Sender is not allowed', 403);
+  const feedbackChatId = message.chat?.type === 'private' && Number.isSafeInteger(message.from?.id) &&
+    message.from?.id === message.chat.id && message.chat.id === senderId && message.chat.id! > 0 ? message.chat.id! : null;
 
   const captureId = id();
   const jobId = id();
@@ -82,7 +85,13 @@ export async function receiveTelegram(request: Request, env: Env, now = new Date
     await job.run();
   }
   const stored = await env.DB.prepare('SELECT id FROM captures WHERE telegram_update_id = ?').bind(updateId).first<{ id: string }>();
-  return Response.json({ ok: true, captureId: stored?.id ?? captureId, duplicate: stored?.id !== captureId }, { status: 200, headers: { 'cache-control': 'no-store' } });
+  const duplicate = stored?.id !== captureId;
+  if (!duplicate && stored && feedbackChatId !== null) {
+    // Feedback is best effort. A Telegram API outage must never undo a durable capture.
+    await sendCaptureReceived(env, stored.id, feedbackChatId,
+      Number.isSafeInteger(message.message_id) && message.message_id! > 0 ? message.message_id! : null).catch(() => undefined);
+  }
+  return Response.json({ ok: true, captureId: stored?.id ?? captureId, duplicate }, { status: 200, headers: { 'cache-control': 'no-store' } });
 }
 
 export async function proxyTelegramMedia(request: Request, env: Env, captureId: string, fileId: string): Promise<Response> {
