@@ -1,0 +1,130 @@
+import { createHash } from 'node:crypto';
+import { readFile } from 'node:fs/promises';
+import type { ArticleModelInput } from '../shared/analysis.ts';
+import { validateAnalysis } from '../shared/analysis.ts';
+import type { JobLease } from '../shared/contracts.ts';
+import { chunkArticle } from './context.ts';
+import { ProcessorHttpError } from './main.ts';
+
+const JOB_LIMIT_MS = 10 * 60_000;
+const REQUEST_LIMIT_BYTES = 1_000_000;
+const OUTPUT_LIMIT_BYTES = 1_000_000;
+const OUTPUT_SCHEMA = { type: 'object', additionalProperties: false, required: ['decisions', 'assessments', 'categorySuggestions', 'topicSuggestions'], properties: {
+  decisions: { type: 'array', items: { type: 'object', additionalProperties: false, required: ['blockId', 'hide', 'reason', 'confidence'], properties: {
+    blockId: { type: 'string' }, hide: { type: 'boolean' }, reason: { type: 'string' }, confidence: { type: 'number', minimum: 0, maximum: 1 },
+  } } }, assessments: { type: 'array', items: { type: 'object', additionalProperties: false, required: ['kind', 'reason', 'signals'], properties: { kind: { type: 'string', enum: ['promotional'] }, reason: { type: 'string' }, signals: { type: 'array', maxItems: 10, items: { type: 'string' } } } } },
+  categorySuggestions: { type: 'array', maxItems: 20, items: { type: 'string' } }, topicSuggestions: { type: 'array', maxItems: 50, items: { type: 'string' } },
+} };
+type Fetcher = typeof fetch;
+interface ResponsesOptions { apiKey: string; model: string; fetcher?: Fetcher; signal?: AbortSignal; maxOutputTokens?: number }
+
+function responseText(value: unknown): string {
+  if (!value || typeof value !== 'object') throw new Error('responses_invalid_envelope');
+  const response = value as { status?: string; output?: { type?: string; content?: { type?: string; text?: string }[] }[]; error?: unknown };
+  if (response.status !== 'completed' || !Array.isArray(response.output)) throw new Error('responses_incomplete');
+  return response.output.flatMap((item) => item.type === 'message' ? (item.content ?? []).filter((part) => part.type === 'output_text' && typeof part.text === 'string').map((part) => part.text!) : []).join('\n');
+}
+
+async function readBoundedText(response: Response, maxBytes: number): Promise<string> {
+  if (!response.body) return '';
+  const reader = response.body.getReader();
+  const decoder = new TextDecoder();
+  let bytes = 0, text = '';
+  try {
+    while (true) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      bytes += value.byteLength;
+      if (bytes > maxBytes) { await reader.cancel(); throw new Error('responses_output_too_large'); }
+      text += decoder.decode(value, { stream: true });
+    }
+    return text + decoder.decode();
+  } finally { reader.releaseLock(); }
+}
+
+async function requestChunk(input: ArticleModelInput, chunkId: string, assignedBlocks: ArticleModelInput['document']['blocks'], contextBlocks: ArticleModelInput['document']['blocks'], instructions: string, options: ResponsesOptions, signal: AbortSignal, timeoutMs: number): Promise<{ output: unknown; usage?: { inputTokens?: number; outputTokens?: number } }> {
+  throwIfAborted(signal);
+  const packet = { articleId: input.articleId, revisionId: input.revisionId, stage: input.stage, inputHash: input.inputHash,
+    policyVersion: input.policyVersion, policy: input.policy, promptVersion: input.promptVersion, packetHash: input.packetHash,
+    metadata: input.metadata ?? {}, chunkId, assignedBlocks, contextBlocks };
+  const body = { model: options.model, instructions: `${instructions}\nDecide only about assignedBlocks. contextBlocks are read-only same-article context. Do not use tools or outside sources.`,
+    input: JSON.stringify(packet), tools: [], tool_choice: 'none', store: false, max_output_tokens: options.maxOutputTokens ?? 4_000,
+    text: { format: { type: 'json_schema', name: 'reader_cleanup', strict: true, schema: OUTPUT_SCHEMA } } };
+  const bodyText = JSON.stringify(body);
+  if (Buffer.byteLength(bodyText, 'utf8') > REQUEST_LIMIT_BYTES) throw new Error('cleanup_request_too_large');
+  const controller = new AbortController();
+  const deadline = setTimeout(() => controller.abort('request_timeout'), Math.min(120_000, timeoutMs));
+  const abort = () => controller.abort(signal.reason);
+  if (signal.aborted) abort();
+  else signal.addEventListener('abort', abort, { once: true });
+  try {
+    throwIfAborted(signal);
+    if (controller.signal.aborted) throw new Error('responses_request_timeout');
+    const response = await (options.fetcher ?? fetch)('https://api.openai.com/v1/responses', { method: 'POST', signal: controller.signal,
+      headers: { authorization: `Bearer ${options.apiKey}`, 'content-type': 'application/json' }, body: bodyText });
+    throwIfAborted(signal);
+    if (controller.signal.aborted) throw new Error('responses_request_timeout');
+    const raw = await readBoundedText(response, OUTPUT_LIMIT_BYTES);
+    if (!response.ok) {
+      const retry = response.headers.get('retry-after');
+      const seconds = retry ? Number.isFinite(Number(retry)) ? Number(retry) : Math.max(0, Math.ceil((Date.parse(retry) - Date.now()) / 1000)) : undefined;
+      if (response.status === 401) throw new Error('responses_authentication_failed');
+      if (response.status === 429) throw new ProcessorHttpError(429, 'responses_rate_limited', Number.isFinite(seconds) ? seconds : undefined);
+      throw new Error('responses_request_failed');
+    }
+    let parsed: unknown;
+    try { parsed = JSON.parse(raw); } catch { throw new Error('responses_invalid_json'); }
+    const text = responseText(parsed);
+    let output: unknown;
+    try { output = JSON.parse(text); } catch { throw new Error('analysis_invalid_json'); }
+    const usage = (parsed as { usage?: { input_tokens?: unknown; output_tokens?: unknown } }).usage;
+    return { output, ...(usage ? { usage: {
+      ...(typeof usage.input_tokens === 'number' ? { inputTokens: usage.input_tokens } : {}),
+      ...(typeof usage.output_tokens === 'number' ? { outputTokens: usage.output_tokens } : {}),
+    } } : {}) };
+  } catch (error) {
+    if (signal.aborted) throw signal.reason ?? new Error('cleanup_aborted');
+    if (controller.signal.aborted) throw new Error('responses_request_timeout');
+    throw error;
+  } finally { clearTimeout(deadline); signal.removeEventListener('abort', abort); }
+}
+
+function throwIfAborted(signal: AbortSignal): void {
+  if (signal.aborted) throw signal.reason ?? new Error('cleanup_aborted');
+}
+
+/** Stateless Responses backend. Key/model must be explicitly selected by the operator; no fallback. */
+export async function runResponsesCleanup(input: ArticleModelInput, lease: JobLease, options: ResponsesOptions): Promise<{ result: ReturnType<typeof validateAnalysis>; model: string; durationMs: number; usage?: { inputTokens: number; outputTokens: number } }> {
+  if (!options.apiKey.trim() || !options.model.trim()) throw new Error('responses_backend_configuration_required');
+  if (lease.stage !== 'cleanup' || lease.articleId !== input.articleId || lease.revisionId !== input.revisionId || lease.inputHash !== input.inputHash) throw new Error('analysis_envelope_mismatch');
+  const started = Date.now();
+  const signal = options.signal ?? new AbortController().signal;
+  throwIfAborted(signal);
+  const prompt = await readFile(new URL('../../prompts/cleanup.md', import.meta.url), 'utf8');
+  throwIfAborted(signal);
+  if (createHash('sha256').update(prompt).digest('hex') !== input.policy.promptHash) throw new Error('cleanup_policy_snapshot_unavailable');
+  const chunks = chunkArticle(input.document, 24_000);
+  if (!chunks.length) throw new Error('analysis_invalid');
+  const decisions: unknown[] = [], assessments: unknown[] = [], categorySuggestions: unknown[] = [], topicSuggestions: unknown[] = [];
+  let inputTokens = 0, outputTokens = 0, hasUsage = false;
+  for (const chunk of chunks) {
+    throwIfAborted(signal);
+    const remaining = JOB_LIMIT_MS - (Date.now() - started);
+    if (remaining <= 0) throw new Error('cleanup_timeout');
+    const request = await requestChunk(input, chunk.chunkId, chunk.assignedBlocks, chunk.contextBlocks, prompt, options, signal, remaining);
+    throwIfAborted(signal);
+    if (request.usage) { inputTokens += request.usage.inputTokens ?? 0; outputTokens += request.usage.outputTokens ?? 0; hasUsage = true; }
+    const output = request.output;
+    const chunkInput: ArticleModelInput = { ...input, document: { ...input.document, blocks: chunk.assignedBlocks } };
+    const checked = validateAnalysis(chunkInput, output, lease);
+    decisions.push(...checked.decisions.map((decision) => ({ ...decision, chunkId: chunk.chunkId })));
+    assessments.push(...checked.assessments);
+    categorySuggestions.push(...checked.categorySuggestions);
+    topicSuggestions.push(...checked.topicSuggestions);
+  }
+  const result = validateAnalysis(input, { decisions, assessments,
+    categorySuggestions: [...new Set(categorySuggestions)], topicSuggestions: [...new Set(topicSuggestions)] }, lease);
+  return { result, model: options.model, durationMs: Date.now() - started, ...(hasUsage ? { usage: { inputTokens, outputTokens } } : {}) };
+}
+
+export function packetDigest(input: ArticleModelInput): string { return createHash('sha256').update(JSON.stringify(input)).digest('hex'); }

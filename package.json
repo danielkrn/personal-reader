@@ -1,0 +1,37 @@
+{
+  "name": "personal-reader",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "dev": "vite",
+    "build": "tsc --noEmit && vite build",
+    "processor": "vite-node src/processor/cli.ts",
+    "backup": "vite-node scripts/backup-cli.ts",
+    "restore": "vite-node scripts/restore-cli.ts",
+    "eval:cleanup": "vite-node src/processor/evaluate.ts",
+    "test": "vitest run --exclude='.reader-data/**' --exclude='.superpowers/**'",
+    "test:ui": "vitest run --exclude='.reader-data/**' --exclude='.superpowers/**'",
+    "deploy": "npm run build && wrangler deploy"
+  },
+  "dependencies": {
+    "react": "19.2.5",
+    "react-dom": "19.2.5"
+  },
+  "devDependencies": {
+    "jsdom": "27.4.0",
+    "@types/node": "24.12.2",
+    "@types/react": "19.2.15",
+    "@types/react-dom": "19.2.3",
+    "@vitejs/plugin-react": "5.2.0",
+    "typescript": "5.9.3",
+    "vite": "7.3.1",
+    "vite-node": "3.2.4",
+    "vitest": "3.2.6",
+    "wrangler": "4.98.0"
+  },
+  "overrides": {
+    "semver": "7.8.4",
+    "picomatch": "4.0.4"
+  }
+}

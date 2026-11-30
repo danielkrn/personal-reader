@@ -1,0 +1,23 @@
+/** Synthetic evaluation set: useful for deterministic harness checks, not a model benchmark. */
+export const cleanupEval = [
+  ['A personal account of a first night shift; the ending names the colleague who helped.', [], 'firsthand story'],
+  ['Our product is the best. Buy it today. || The founder explains the early failure that changed the team.', ['b1'], 'mixed promotion/story'],
+  ['This post is sponsored by Acme. || I tested three approaches and the second failed.', ['b1'], 'mixed sponsorship/story'],
+  ['Read the full source study at https://example.test/paper for the methods and data.', [], 'useful onward reference'],
+  ['Click here. Follow me. Like and subscribe.', ['b1'], 'filler'],
+  ['We built this tool after our clinic lost power; the team describes the recovery step by step.', [], 'useful storytelling'],
+  ['Sponsored by Northstar. || The author reports a surprising limitation and links to the benchmark.', ['b1'], 'mixed promotion/reference'],
+  ['La historia cuenta cómo el equipo atendió a la comunidad durante la tormenta.', [], 'Spanish story'],
+  ['Ce récit décrit les erreurs et les apprentissages après le lancement.', [], 'French story'],
+  ['研究团队公开了数据和方法，也记录了失败的实验。', [], 'Chinese research story'],
+  ['Werbung. Jetzt kaufen. || Danach erklärt die Autorin ihre Messmethode.', ['b1'], 'German mixed promotion/story'],
+  ['A claim without evidence is uncertain; the paragraph asks readers to check the linked source.', [], 'uncertain claim/reference'],
+  ['One sentence repeats. One sentence repeats.', [], 'repetition retained absent clear filler'],
+  ['The photo caption explains how volunteers built the temporary bridge.', [], 'image caption context'],
+  ['Download our guide. || A farmer then explains why the guide missed local conditions.', ['b1'], 'promotion with critique'],
+  ['The founder describes a personal mistake without asking the reader to buy anything.', [], 'founder story'],
+  ['Use code SAVE20 now. || The linked independent review explains the tradeoffs.', ['b1'], 'promotion/reference'],
+  ['A short post shares a useful checklist and a source link for further reading.', [], 'useful short post'],
+  ['No ad, no pitch: the writer records a difficult lesson from the field.', [], 'nuanced story'],
+  ['Join my webinar. || I tested the method and publish the raw results below.', ['b1'], 'mixed pitch/evidence'],
+].map(([text, hide, label], index) => ({ id: `eval-${String(index + 1).padStart(2, '0')}`, text: text as string, expectedHide: hide as string[], label: label as string }));

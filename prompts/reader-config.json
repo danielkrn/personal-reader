@@ -1,0 +1,14 @@
+{
+  "version": "reader-policy-v1",
+  "promptVersion": "cleanup-v1",
+  "promptHash": "ca1efb384b21297266d925377a9fcbfd8283a76ba3b555d215e1f3f8e7df6389",
+  "categories": [],
+  "preferences": [],
+  "requiredEffectiveControls": [
+    "disable_memory_injection_and_generation",
+    "disable_shell_apps_hooks_subagents_and_filesystem_image_browsing",
+    "disable_web_search",
+    "project_doc_max_bytes_zero_and_no_instruction_injection",
+    "fresh_ephemeral_read_only_run_with_no_unrelated_context"
+  ]
+}

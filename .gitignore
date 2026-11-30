@@ -1,0 +1,13 @@
+node_modules/
+dist/
+coverage/
+.wrangler/
+.env
+.env.*
+!.env.example
+.dev.vars
+.superpowers/
+.reader-data/
+playwright-report/
+test-results/
+

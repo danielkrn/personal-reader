@@ -1,0 +1,22 @@
+import type { ArticleDocument } from '../shared/document.ts';
+import type { JobHandler, ProcessorClient } from './main.ts';
+import { buildArticleInput, type ReaderPolicy } from './context.ts';
+import { runCleanup } from './codex.ts';
+
+export function createCleanupHandler(client: ProcessorClient): JobHandler {
+  return async (lease, signal) => {
+    if (!client.readArticle) throw new Error('cleanup_input_client_not_configured');
+    const leased = await client.readArticle(lease, signal);
+    if (leased.articleId !== lease.articleId || leased.revisionId !== lease.revisionId || leased.inputHash !== lease.inputHash || !lease.policySnapshot || JSON.stringify(leased.policySnapshot) !== JSON.stringify(lease.policySnapshot)) throw new Error('analysis_envelope_mismatch');
+    let document: ArticleDocument;
+    try { document = JSON.parse(leased.documentJson) as ArticleDocument; } catch { throw new Error('invalid_article_document'); }
+    const policy: ReaderPolicy = { version: lease.policySnapshot.version, promptVersion: lease.policySnapshot.promptVersion,
+      promptHash: lease.policySnapshot.promptHash, categories: lease.policySnapshot.categories, preferences: lease.policySnapshot.preferences };
+    const input = buildArticleInput(lease, document, policy, { title: leased.title, sourceName: leased.sourceName,
+      author: leased.author, publishedAt: leased.publishedAt, sourceUrl: leased.sourceUrl });
+    const result = await runCleanup(input, lease, signal);
+    return { revisionId: result.revisionId, inputHash: result.inputHash, runId: result.runId,
+      result: { decisions: result.result.decisions, categorySuggestions: result.result.categorySuggestions, topicSuggestions: result.result.topicSuggestions, retainedReasons: result.result.retainedReasons },
+      assessments: result.result.assessments, provenance: result.provenance };
+  };
+}
