@@ -31,17 +31,19 @@ describe('immutable source publication and object retrieval', () => {
     const document = { blocks: [{ id: 'p1', type: 'paragraph', text: 'Original wording.' }, { id: 'image-1', type: 'image', objectKey: 'telegram-image-1', alt: 'Lake', caption: 'Morning' }], completeness: 'complete' as const,
       sourceMetadata: { title: null, author: null, siteName: null, publishedAt: null } };
     const png = Uint8Array.from([0x89,0x50,0x4e,0x47,0x0d,0x0a,0x1a,0x0a]);
-    const payload = { leaseToken: lease!.leaseToken, rawUpdateJson: '{"update_id":1}', rawHtmlBase64: btoa('<p>raw capture</p>'),
+    const rawSourceUrl = 'https://cdn.syndication.twimg.com/tweet-result?id=2125696384003371454';
+    const payload = { leaseToken: lease!.leaseToken, rawUpdateJson: '{"update_id":1}', rawHtmlBase64: btoa('{"post":"raw capture"}'), sourceContentType: 'application/json', rawSourceUrl,
       finalUrl: null, document, media: [{ id: 'telegram-image-1', base64: btoa(String.fromCharCode(...png)), contentType: 'image/png', alt: 'Lake', caption: 'Morning', sourceUrl: null }] };
     const result = await publishSource(env, 'job-pub', payload, new Date('2026-11-30T00:02:00Z'));
     expect(result).toBe('ok');
     expect(await publishSource(env, 'job-pub', payload, new Date('2026-11-30T00:03:00Z'))).toBe('ok');
     const article = await env.DB.prepare('SELECT current_version_id, archived, bookmarked, assessments_visible, topics_json FROM articles WHERE id = ?').bind('article-capture-pub').first<Record<string, unknown>>();
     expect(article).toMatchObject({ current_version_id: 'version-capture-pub', archived: 1, bookmarked: 1, assessments_visible: 0, topics_json: '["saved-topic"]' });
-    const version = await env.DB.prepare('SELECT original_url, source_url, document_json, raw_html_object_key, document_object_key FROM article_versions WHERE id = ?').bind('version-capture-pub').first<Record<string, unknown>>();
+    const version = await env.DB.prepare('SELECT original_url, source_url, document_json, raw_html_object_key, document_object_key, metadata_json FROM article_versions WHERE id = ?').bind('version-capture-pub').first<Record<string, unknown>>();
     expect(version?.original_url).toBeNull();
     expect(version?.source_url).toBe('');
     expect(JSON.parse(String(version?.document_json)).blocks[1].objectKey).toContain('/images/telegram-image-1');
+    expect(JSON.parse(String(version?.metadata_json))).toMatchObject({ sourceContentType: 'application/json', rawSourceUrl });
     expect((await env.DB.prepare("SELECT stage, status FROM jobs WHERE stage = 'cleanup'").first<{ stage: string; status: string }>())).toEqual({ stage: 'cleanup', status: 'queued' });
     const cleanupPolicy = await env.DB.prepare("SELECT policy_snapshot_json FROM jobs WHERE stage = 'cleanup'").first<{ policy_snapshot_json: string }>();
     expect(JSON.parse(cleanupPolicy!.policy_snapshot_json)).toMatchObject({ version: 'reader-policy-v1', promptVersion: 'cleanup-v1', promptHash: expect.any(String), categories: [], preferences: [] });
@@ -49,12 +51,36 @@ describe('immutable source publication and object retrieval', () => {
     const raw = await readSourceObject(env, 'version-capture-pub', 'raw');
     expect(raw.headers.get('content-type')).toBe('application/octet-stream');
     expect(raw.headers.get('content-disposition')).toContain('attachment');
-    expect(await raw.text()).toBe('<p>raw capture</p>');
+    expect(await raw.text()).toBe('{"post":"raw capture"}');
     const archive = await readSourceObject(env, 'version-capture-pub', 'telegram');
     expect(await archive.text()).toBe('{"update_id":1}');
     const image = await readArticleImage(env, 'version-capture-pub', 'telegram-image-1');
     expect(image.headers.get('content-type')).toBe('image/png');
     expect(image.headers.get('x-content-type-options')).toBe('nosniff');
+  });
+
+  it('archives inaccessible non-HTML content with truthful MIME provenance', async () => {
+    const url = 'https://files.example/report.pdf';
+    await env.DB.prepare('INSERT INTO captures (id,captured_at,submitted_url,raw_update_json,forwarded_text) VALUES (?,?,?,?,?)')
+      .bind('capture-pdf','2026-11-30T00:00:00Z',url,'{"update_id":2}',null).run();
+    await env.DB.prepare("INSERT INTO jobs (id,capture_id,stage,status,created_at) VALUES ('job-pdf','capture-pdf','capture','queued','2026-11-30T00:00:00Z')").run();
+    const lease = await claimJob(env,new Date('2026-11-30T00:01:00Z'),'lease-pdf-123456789012345');
+    const result = await publishSource(env,'job-pdf',{leaseToken:lease!.leaseToken,rawUpdateJson:'{"update_id":2}',rawHtmlBase64:btoa('%PDF-inaccessible-source'),sourceContentType:'application/pdf',rawSourceUrl:url,finalUrl:url,
+      document:{blocks:[],captureKind:'blocked_link',completeness:'incomplete',warnings:['source_unavailable'],sourceMetadata:{title:null,author:null,siteName:null,publishedAt:null}}},new Date('2026-11-30T00:02:00Z'));
+    expect(result).toBe('ok');
+    const version=await env.DB.prepare("SELECT metadata_json FROM article_versions WHERE capture_id='capture-pdf'").first<{metadata_json:string}>();
+    expect(JSON.parse(version!.metadata_json)).toMatchObject({sourceContentType:'application/pdf',rawSourceUrl:url,availability:'incomplete'});
+    const capture=await env.DB.prepare("SELECT raw_object_key FROM captures WHERE id='capture-pdf'").first<{raw_object_key:string}>();
+    expect(await env.ARTICLE_FILES.get(capture!.raw_object_key)).not.toBeNull();
+  });
+
+  it('rejects malformed ordered-list numbering before publication', async () => {
+    const leaseToken = 'invalid-list-lease-token-123456';
+    for (const list of [
+      { id:'bad-start', type:'list', ordered:true, start:-1000001, items:['one'] },
+      { id:'bad-continuation', type:'list', ordered:true, start:1, continuation:'true', items:['one'] },
+      { id:'bad-values', type:'list', ordered:true, start:1, itemValues:[1,2], items:['one'] },
+    ]) expect(await publishSource(env,'no-job',{leaseToken,rawUpdateJson:'{}',document:{blocks:[list]}},new Date('2026-11-30T00:01:00Z'))).toBe('invalid');
   });
 
   it('deduplicates exact fetched URLs into source history while retaining captures, preferences, and unchanged reading position', async () => {
@@ -131,7 +157,7 @@ describe('immutable source publication and object retrieval', () => {
       const restored=baseEnv();const stored=new Map<string,{bytes:Uint8Array;httpMetadata:{contentType:string;contentDisposition:string;cacheControl?:string}}>();
       try{
         const query=async(statement:string,params:unknown[])=>{
-          if(statement==='SELECT name FROM d1_migrations')return ['0001.sql','0002_capture_raw_telegram_update.sql','0003_original_url_nullable.sql','0004_cleanup_policy_snapshot.sql','0005_reading_position.sql','0006_plain_text_search.sql','0007_fact_check_active_job.sql','0008_capture_source_archive.sql'].map(name=>({name}));
+          if(statement==='SELECT name FROM d1_migrations')return ['0001.sql','0002_capture_raw_telegram_update.sql','0003_original_url_nullable.sql','0004_cleanup_policy_snapshot.sql','0005_reading_position.sql','0006_plain_text_search.sql','0007_fact_check_active_job.sql','0008_capture_source_archive.sql','0009_diagnostic_events.sql'].map(name=>({name}));
           const prepared=restored.DB.prepare(statement).bind(...params);if(statement.startsWith('SELECT'))return(await prepared.all()).results;await prepared.run();return[];
         };
         const result=await runRestore({directory:backupDir,accountId:'fedcba9876543210',bucket:'personal-reader-recovery',databaseId:'fedcba9876543210',transport:{query,async getObject(key){return stored.get(key)??null;},async putObject(key,object){stored.set(key,{bytes:object.bytes.slice(),httpMetadata:{...object.httpMetadata}});await restored.ARTICLE_FILES.put(key,object.bytes,{httpMetadata:object.httpMetadata});}}});

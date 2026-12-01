@@ -6,6 +6,7 @@ import { handleProcessorRoute, requestFactCheck } from './jobs.ts';
 import { readArticleImage, readSourceObject, readCaptureArchive } from './source.ts';
 import { createCategory, listCategories } from './categories.ts';
 import { listUnpublishedCaptures } from './captures.ts';
+import { readDiagnostics } from './diagnostics.ts';
 
 const jsonError = (error: string, status: number) => Response.json({ error }, { status });
 
@@ -24,6 +25,8 @@ export function createApp(authorize: RequestAuthorizer = accessResponse) {
       return Response.json(await listArticles(env.DB, includeArchived, url.searchParams.get('q') ?? ''), { headers: { 'cache-control': 'private, no-store' } });
     }
     if (url.pathname === '/api/captures/status' && request.method === 'GET') return Response.json(await listUnpublishedCaptures(env.DB), { headers: { 'cache-control': 'private, no-store' } });
+    if (url.pathname === '/api/diagnostics' && request.method === 'GET') return readDiagnostics(env, url);
+    if (url.pathname === '/api/diagnostics/export' && request.method === 'GET') return readDiagnostics(env, url, true);
     const archiveMatch = url.pathname.match(/^\/api\/captures\/([A-Za-z0-9_-]+)\/source-archive$/);
     if (archiveMatch && request.method === 'GET') return readCaptureArchive(env, archiveMatch[1]);
     const archiveAssetMatch = url.pathname.match(/^\/api\/captures\/([A-Za-z0-9_-]+)\/source-archive\/(telegram|raw|document|image\/([A-Za-z0-9_-]+))$/);

@@ -53,6 +53,72 @@ describe('verbatim source extraction', () => {
     expect(JSON.stringify(doc)).not.toContain('secret ');
   });
 
+  it('keeps mixed image and text order inside lists and figures', () => {
+    const html = '<article><h1>Illustrated post</h1><ol start="4"><li><a href="/guide"><span>Before <img data-src="/step.png" alt="Step diagram"> after the image</span></a></li><li value="9">Next step</li><li>Third step</li></ol><figure>Opening note <img src="/figure.jpg" alt="Figure illustration"> closing note<figcaption>Figure caption</figcaption></figure></article>';
+    const doc = extractDocument(capture({ rawHtml: html }));
+    expect(doc.blocks.map((block) => block.type === 'image' ? `image:${block.sourceUrl}` : block.type === 'list' ? `list:${block.items.join('|')}` : textOf(block))).toEqual([
+      'Illustrated post', 'list:Before', 'image:https://example.test/step.png', 'list:after the image', 'list:Next step|Third step', 'Opening note ', 'image:https://example.test/figure.jpg', ' closing note',
+    ]);
+    expect(doc.blocks.find((block) => block.type === 'image' && block.sourceUrl?.endsWith('/figure.jpg'))).toMatchObject({ caption: 'Figure caption' });
+    expect(doc.blocks.filter((block) => block.type === 'list')).toMatchObject([{ ordered: true, start: 4, items: ['Before'], links: [{ exactText: 'Before', url: 'https://example.test/guide', start: 0, end: 6 }] }, { ordered: true, start: 4, continuation: true, items: ['after the image'], links: [{ exactText: 'after the image', url: 'https://example.test/guide', start: 0, end: 15 }] }, { ordered: true, start: 9, itemValues: [9, null], items: ['Next step','Third step'] }]);
+  });
+
+  it('keeps an image-led article complete and resolves the downloaded responsive image URL', async () => {
+    const png = Uint8Array.from([0x89,0x50,0x4e,0x47,0x0d,0x0a,0x1a,0x0a]); const requested: string[] = [];
+    const source = await fetchSource('https://example.test/gallery', { resolve: async () => [{ address: '93.184.216.34', family: 4 }], request: async (url) => {
+      if (url.pathname === '/gallery') return { status: 200, headers: { 'content-type': 'text/html' }, bytes: new TextEncoder().encode('<article><h1>Diagram-first notes</h1><figure><img alt="System diagram" srcset="/small.jpg 400w, /full.png 1600w"><figcaption>Source caption</figcaption></figure></article>') };
+      requested.push(url.href); return { status: 200, headers: { 'content-type': 'image/png' }, bytes: png };
+    } });
+    const doc = extractDocument(source);
+    expect(requested).toEqual(['https://example.test/full.png']);
+    expect(doc).toMatchObject({ completeness: 'complete' });
+    expect(doc.blocks.filter(block => block.type === 'image')).toMatchObject([{ objectKey: 'image-1', sourceUrl: 'https://example.test/full.png', caption: 'Source caption', alt: 'System diagram' }]);
+  });
+
+  it('filters explicit byline, button, and ad assets while keeping small authored illustrations in order', async () => {
+    const png = Uint8Array.from([0x89,0x50,0x4e,0x47,0x0d,0x0a,0x1a,0x0a]); const requested: string[] = [];
+    const html = '<article id="user-guide" class="user-content"><header><div class="byline"><img class="author-avatar" width="24" height="24" src="/avatar.png"><span>Author name</span></div></header><p>First the diagram.</p><figure><img src="/diagram.png" width="40" height="30" alt="A small authored diagram"><figcaption>Diagram caption</figcaption></figure><div class="ad-slot"><img src="/ad.png" alt="Advertisement"></div><button><img src="/button.png" width="20" height="20" alt=""></button><p><img src="/small-photo.png" width="24" height="24" alt="A small seed illustration"> Last note.</p></article>';
+    const source = await fetchSource('https://example.test/illustrated', { resolve: async () => [{ address: '93.184.216.34', family: 4 }], request: async (url) => {
+      if (url.pathname === '/illustrated') return { status: 200, headers: { 'content-type': 'text/html' }, bytes: new TextEncoder().encode(html) };
+      requested.push(url.pathname); return { status: 200, headers: { 'content-type': 'image/png' }, bytes: png };
+    } });
+    const doc = extractDocument(source);
+    expect(requested).toEqual(['/diagram.png','/small-photo.png']);
+    expect(doc.blocks.filter(block => block.type === 'image').map(block => [block.sourceUrl, block.alt, block.caption])).toEqual([
+      ['https://example.test/diagram.png','A small authored diagram','Diagram caption'], ['https://example.test/small-photo.png','A small seed illustration',null],
+    ]);
+    expect(doc.completeness).toBe('complete');
+  });
+
+  it('captures public X syndication JSON, exact visible caption, entity links, and every photo in order', async () => {
+    const text = 'Read 😀 this: https://t.co/a'; const linkStart = text.indexOf('https://t.co/a');
+    const body = { id_str: '2125696384003371454', text, display_text_range: [0, text.length],
+      entities: { urls: [{ url: 'https://t.co/a', expanded_url: 'https://example.test/guide', indices: [linkStart, text.length] }] },
+      created_at: '2026-11-25T22:01:00.000Z', user: { name: 'Alex Vacca', screen_name: 'itsalexvacca' },
+      photos: [{ url: 'https://pbs.twimg.com/media/HX_9l8SbIAAW0Zf.jpg', width: 1632, height: 2112 }, { url: 'https://pbs.twimg.com/media/HX_9mKUaIAAobna.png', width: 1632, height: 2112 }],
+      mediaDetails: [{ type: 'photo', media_url_https: 'https://pbs.twimg.com/media/HX_9l8SbIAAW0Zf.jpg', ext_alt_text: 'First panel' }, { type: 'photo', media_url_https: 'https://pbs.twimg.com/media/HX_9mKUaIAAobna.png', ext_alt_text: 'Second panel' }] };
+    const raw = new TextEncoder().encode(JSON.stringify(body)); const png = Uint8Array.from([0x89,0x50,0x4e,0x47,0x0d,0x0a,0x1a,0x0a]); const requested: string[] = [];
+    const original = 'https://x.com/itsalexvacca/status/2125696384003371454/photo/1?ref=reader';
+    const source = await fetchSource(original, { resolve: async () => [{ address: '93.184.216.34', family: 4 }], request: async (target) => {
+      if (target.hostname === 'cdn.syndication.twimg.com') return { status: 200, headers: { 'content-type': 'application/json' }, bytes: raw };
+      requested.push(target.href); return { status: 200, headers: { 'content-type': 'image/png' }, bytes: png };
+    } });
+    const doc = extractDocument(source);
+    expect(source).toMatchObject({ submittedUrl: original, contentType: 'application/json', captureUrl: expect.stringContaining('cdn.syndication.twimg.com'), rawHtml: null });
+    expect(source.rawBytes).toEqual(raw); expect(requested).toEqual(['https://pbs.twimg.com/media/HX_9l8SbIAAW0Zf.jpg?name=4096x4096', 'https://pbs.twimg.com/media/HX_9mKUaIAAobna.png?name=4096x4096']);
+    expect(doc.blocks.map((block) => block.type === 'image' ? `${block.id}:${block.alt}` : block.type === 'paragraph' ? block.text : '')).toEqual(['Read 😀 this: https://t.co/a', 'x-image-1:First panel', 'x-image-2:Second panel']);
+    expect(doc.blocks[0]).toMatchObject({ links: [{ exactText: 'https://t.co/a', url: 'https://example.test/guide', start: 14, end: 28 }] });
+    expect(doc.sourceMetadata).toMatchObject({ author: 'Alex Vacca @itsalexvacca', siteName: 'X', publishedAt: '2026-11-25T22:01:00.000Z' });
+  });
+
+  it('marks an X login shell incomplete but keeps a real target post even if its wording mentions signing in', () => {
+    const url = 'https://x.com/person/status/1234567890123456789/photo/1';
+    const shell = '<html><body><main><h1>Post</h1><p>Log in to X</p><p>Sign up</p><p>Conversation</p><button>Accept all cookies</button></main></body></html>';
+    expect(extractDocument(capture({ submittedUrl: url, finalUrl: url, rawHtml: shell }))).toMatchObject({ blocks: [], completeness: 'incomplete', warnings: ['source_blocked'] });
+    const post = '<html><body><main><article data-testid="tweet"><a href="/person/status/1234567890123456789">time</a><div data-testid="tweetText">Sign in to get more details about this topic.</div></article></main></body></html>';
+    expect(extractDocument(capture({ submittedUrl: url, finalUrl: url, rawHtml: post })).blocks.some(block => block.type === 'paragraph' && block.text === 'Sign in to get more details about this topic.')).toBe(true);
+  });
+
   it('retains useful article-local header, aside, and footer text and onward links while excluding scripts and styles', () => {
     const html = `<!doctype html><article><h1>Prototype notes</h1><header><p>I nearly gave up after the third failed prototype.</p><a href="/notes">Lab notes and data</a></header><p>The final version worked.</p><aside><p>For more detail, read <a href="/part-two">part two</a>.</p></aside><footer><p>Field notes from the workshop.</p></footer><script>tracking payload</script><style>.tracking { display:none }</style></article>`;
     const doc = extractDocument(capture({ rawHtml: html }));

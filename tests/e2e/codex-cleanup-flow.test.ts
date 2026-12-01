@@ -6,6 +6,7 @@ import localApp from '../../src/api/local.ts';
 import { createCaptureHandler } from '../../src/processor/capture.ts';
 import { createCleanupHandler } from '../../src/processor/cleanup.ts';
 import { createHttpProcessorClient } from '../../src/processor/main.ts';
+import { createDiagnosticSink } from '../../src/processor/diagnostic-log.ts';
 import { baseEnv } from '../api/sqlite-d1.ts';
 
 const origin = 'http://127.0.0.1:8787';
@@ -35,7 +36,7 @@ describe('Codex cleanup through the local capture and reader boundary', () => {
     await chmod(readerHome, 0o700);
     await writeFile(join(readerHome, 'auth.json'), '{"testOnly":"synthetic ChatGPT login fixture"}', { mode: 0o600 });
     const script = `#!/usr/bin/env node
-import { appendFileSync, realpathSync } from 'node:fs';
+import { appendFileSync, realpathSync, writeFileSync } from 'node:fs';
 const args = process.argv.slice(2);
 const auditPath = ${JSON.stringify(auditPath)};
 if (args.includes('--version')) { console.log('codex-cli 0.172.0'); process.exit(0); }
@@ -73,7 +74,9 @@ if (args.includes('exec')) {
     const marker = ['PROMO_SEGMENT_A', 'PROMO_SEGMENT_B'].find(value => text.includes(value));
     return marker ? [{ blockId: block.id, hide: true, reason: 'Synthetic promotion fixture', confidence: 0.97, quote: marker }] : [];
   });
-  process.stdout.write(JSON.stringify({ decisions, assessments: [], categorySuggestions: [], topicSuggestions: [] }));
+  const outputPath = args[args.indexOf('--output-last-message') + 1];
+  writeFileSync(outputPath, JSON.stringify({ decisions, assessments: [], categorySuggestions: [], topicSuggestions: [] }));
+  process.stdout.write(JSON.stringify({ type: 'turn.completed', usage: { input_tokens: 100, output_tokens: 10, cached_input_tokens: 0 } }) + '\\n');
   process.exit(0);
 }
 process.exit(0);
@@ -128,7 +131,8 @@ process.exit(0);
       sourceDocuments.set(matchingCapture!.secret, JSON.stringify(JSON.parse(published!.document)));
     }
 
-    const cleanupHandler = createCleanupHandler(client);
+    const diagnostics = createDiagnosticSink({ url: origin, token: env.PROCESSOR_TOKEN!, spoolDirectory: join(scratch, 'diagnostics'), fetcher: fetchLocal });
+    const cleanupHandler = createCleanupHandler(client, diagnostics);
     const cleanupRuns: { articleId: string; inputHash: string; runId: string; result: unknown; assessments?: unknown[]; provenance?: Record<string, unknown> }[] = [];
     for (let i = 0; i < captures.length; i++) {
       const lease = await client.claim(signal, ['cleanup']);
@@ -137,6 +141,10 @@ process.exit(0);
       cleanupRuns.push({ articleId: lease!.articleId!, inputHash: result.inputHash, runId: result.runId, result: result.result, assessments: result.assessments, provenance: result.provenance });
       expect(await client.complete(lease!, result, signal)).toBe(true);
     }
+    await diagnostics.flush();
+    const usageRows = await env.DB.prepare(`SELECT count(*) AS count,SUM(input_tokens) AS input,SUM(output_tokens) AS output,SUM(cached_input_tokens) AS cached
+      FROM diagnostic_events WHERE kind='model_usage'`).first<{count:number;input:number;output:number;cached:number}>();
+    expect(usageRows).toEqual({ count: 2, input: 200, output: 20, cached: 0 });
 
     const orderedArticleIds = captures.map((item) => articleIds.get(item.secret)!);
     expect(cleanupRuns.map((run) => run.articleId).sort()).toEqual([...orderedArticleIds].sort());

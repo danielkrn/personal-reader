@@ -16,7 +16,7 @@ const OUTPUT_SCHEMA = { type: 'object', additionalProperties: false, required: [
   categorySuggestions: { type: 'array', maxItems: 20, items: { type: 'string' } }, topicSuggestions: { type: 'array', maxItems: 50, items: { type: 'string' } },
 } };
 type Fetcher = typeof fetch;
-interface ResponsesOptions { apiKey: string; model: string; fetcher?: Fetcher; signal?: AbortSignal; maxOutputTokens?: number }
+interface ResponsesOptions { apiKey: string; model: string; fetcher?: Fetcher; signal?: AbortSignal; maxOutputTokens?: number; onUsage?: (usage: ResponsesUsage) => void | Promise<void> }
 
 function responseText(value: unknown): string {
   if (!value || typeof value !== 'object') throw new Error('responses_invalid_envelope');
@@ -42,7 +42,8 @@ async function readBoundedText(response: Response, maxBytes: number): Promise<st
   } finally { reader.releaseLock(); }
 }
 
-async function requestChunk(input: ArticleModelInput, chunkId: string, assignedBlocks: ArticleModelInput['document']['blocks'], contextBlocks: ArticleModelInput['document']['blocks'], instructions: string, options: ResponsesOptions, signal: AbortSignal, timeoutMs: number): Promise<{ output: unknown; usage?: { inputTokens?: number; outputTokens?: number } }> {
+type ResponsesUsage = { inputTokens?: number; outputTokens?: number; cachedInputTokens?: number; status: 'reported'|'partial' };
+async function requestChunk(input: ArticleModelInput, chunkId: string, assignedBlocks: ArticleModelInput['document']['blocks'], contextBlocks: ArticleModelInput['document']['blocks'], instructions: string, options: ResponsesOptions, signal: AbortSignal, timeoutMs: number, captureUsage: (usage: Omit<ResponsesUsage, 'status'> | undefined) => void): Promise<{ output: unknown }> {
   throwIfAborted(signal);
   const packet = { articleId: input.articleId, revisionId: input.revisionId, stage: input.stage, inputHash: input.inputHash,
     policyVersion: input.policyVersion, policy: input.policy, promptVersion: input.promptVersion, packetHash: input.packetHash,
@@ -74,14 +75,18 @@ async function requestChunk(input: ArticleModelInput, chunkId: string, assignedB
     }
     let parsed: unknown;
     try { parsed = JSON.parse(raw); } catch { throw new Error('responses_invalid_json'); }
+    const rawUsage = (parsed as { usage?: { input_tokens?: unknown; output_tokens?: unknown; cached_input_tokens?: unknown; input_tokens_details?: { cached_tokens?: unknown } } }).usage;
+    const count = (value: unknown) => Number.isSafeInteger(value) && Number(value) >= 0 ? Number(value) : undefined;
+    const inputTokens = count(rawUsage?.input_tokens), outputTokens = count(rawUsage?.output_tokens);
+    const cachedInputTokens = count(rawUsage?.input_tokens_details?.cached_tokens) ?? count(rawUsage?.cached_input_tokens);
+    captureUsage(rawUsage && typeof rawUsage === 'object' ? {
+      ...(inputTokens === undefined ? {} : { inputTokens }), ...(outputTokens === undefined ? {} : { outputTokens }),
+      ...(cachedInputTokens === undefined ? {} : { cachedInputTokens }),
+    } : undefined);
     const text = responseText(parsed);
     let output: unknown;
     try { output = JSON.parse(text); } catch { throw new Error('analysis_invalid_json'); }
-    const usage = (parsed as { usage?: { input_tokens?: unknown; output_tokens?: unknown } }).usage;
-    return { output, ...(usage ? { usage: {
-      ...(typeof usage.input_tokens === 'number' ? { inputTokens: usage.input_tokens } : {}),
-      ...(typeof usage.output_tokens === 'number' ? { outputTokens: usage.output_tokens } : {}),
-    } } : {}) };
+    return { output };
   } catch (error) {
     if (signal.aborted) throw signal.reason ?? new Error('cleanup_aborted');
     if (controller.signal.aborted) throw new Error('responses_request_timeout');
@@ -94,7 +99,7 @@ function throwIfAborted(signal: AbortSignal): void {
 }
 
 /** Stateless Responses backend. Key/model must be explicitly selected by the operator; no fallback. */
-export async function runResponsesCleanup(input: ArticleModelInput, lease: JobLease, options: ResponsesOptions): Promise<{ result: ReturnType<typeof validateAnalysis>; model: string; durationMs: number; usage?: { inputTokens: number; outputTokens: number } }> {
+export async function runResponsesCleanup(input: ArticleModelInput, lease: JobLease, options: ResponsesOptions): Promise<{ result: ReturnType<typeof validateAnalysis>; model: string; durationMs: number; usage?: ResponsesUsage }> {
   if (!options.apiKey.trim() || !options.model.trim()) throw new Error('responses_backend_configuration_required');
   if (lease.stage !== 'cleanup' || lease.articleId !== input.articleId || lease.revisionId !== input.revisionId || lease.inputHash !== input.inputHash) throw new Error('analysis_envelope_mismatch');
   const started = Date.now();
@@ -106,25 +111,43 @@ export async function runResponsesCleanup(input: ArticleModelInput, lease: JobLe
   const chunks = chunkArticle(input.document, 24_000);
   if (!chunks.length) throw new Error('analysis_invalid');
   const decisions: unknown[] = [], assessments: unknown[] = [], categorySuggestions: unknown[] = [], topicSuggestions: unknown[] = [];
-  let inputTokens = 0, outputTokens = 0, hasUsage = false;
-  for (const chunk of chunks) {
-    throwIfAborted(signal);
-    const remaining = JOB_LIMIT_MS - (Date.now() - started);
-    if (remaining <= 0) throw new Error('cleanup_timeout');
-    const request = await requestChunk(input, chunk.chunkId, chunk.assignedBlocks, chunk.contextBlocks, prompt, options, signal, remaining);
-    throwIfAborted(signal);
-    if (request.usage) { inputTokens += request.usage.inputTokens ?? 0; outputTokens += request.usage.outputTokens ?? 0; hasUsage = true; }
-    const output = request.output;
-    const chunkInput: ArticleModelInput = { ...input, document: { ...input.document, blocks: chunk.assignedBlocks } };
-    const checked = validateAnalysis(chunkInput, output, lease);
-    decisions.push(...checked.decisions.map((decision) => ({ ...decision, chunkId: chunk.chunkId })));
-    assessments.push(...checked.assessments);
-    categorySuggestions.push(...checked.categorySuggestions);
-    topicSuggestions.push(...checked.topicSuggestions);
+  let inputTokens = 0, outputTokens = 0, cachedInputTokens = 0, hasUsage = false;
+  let inputKnown = false, outputKnown = false, cachedKnown = false, completeChunks = 0;
+  const captureUsage = (usage: Omit<ResponsesUsage, 'status'> | undefined) => {
+    if (!usage) return;
+    const { inputTokens: inputCount, outputTokens: outputCount, cachedInputTokens: cachedCount } = usage;
+    if (inputCount !== undefined) { inputKnown = true; inputTokens += inputCount; }
+    if (outputCount !== undefined) { outputKnown = true; outputTokens += outputCount; }
+    if (cachedCount !== undefined) { cachedKnown = true; cachedInputTokens += cachedCount; }
+    hasUsage ||= inputCount !== undefined || outputCount !== undefined || cachedCount !== undefined;
+    if (inputCount !== undefined && outputCount !== undefined && cachedCount !== undefined) completeChunks++;
+  };
+  const usageSnapshot = (): ResponsesUsage | undefined => hasUsage ? {
+    ...(inputKnown ? { inputTokens } : {}), ...(outputKnown ? { outputTokens } : {}), ...(cachedKnown ? { cachedInputTokens } : {}),
+    status: completeChunks === chunks.length ? 'reported' : 'partial',
+  } : undefined;
+  try {
+    for (const chunk of chunks) {
+      throwIfAborted(signal);
+      const remaining = JOB_LIMIT_MS - (Date.now() - started);
+      if (remaining <= 0) throw new Error('cleanup_timeout');
+      const request = await requestChunk(input, chunk.chunkId, chunk.assignedBlocks, chunk.contextBlocks, prompt, options, signal, remaining, captureUsage);
+      throwIfAborted(signal);
+      const chunkInput: ArticleModelInput = { ...input, document: { ...input.document, blocks: chunk.assignedBlocks } };
+      const checked = validateAnalysis(chunkInput, request.output, lease);
+      decisions.push(...checked.decisions.map((decision) => ({ ...decision, chunkId: chunk.chunkId })));
+      assessments.push(...checked.assessments);
+      categorySuggestions.push(...checked.categorySuggestions);
+      topicSuggestions.push(...checked.topicSuggestions);
+    }
+    const result = validateAnalysis(input, { decisions, assessments,
+      categorySuggestions: [...new Set(categorySuggestions)], topicSuggestions: [...new Set(topicSuggestions)] }, lease);
+    const usage = usageSnapshot();
+    return { result, model: options.model, durationMs: Date.now() - started, ...(usage ? { usage } : {}) };
+  } finally {
+    const usage = usageSnapshot();
+    if (usage) await options.onUsage?.(usage);
   }
-  const result = validateAnalysis(input, { decisions, assessments,
-    categorySuggestions: [...new Set(categorySuggestions)], topicSuggestions: [...new Set(topicSuggestions)] }, lease);
-  return { result, model: options.model, durationMs: Date.now() - started, ...(hasUsage ? { usage: { inputTokens, outputTokens } } : {}) };
 }
 
 export function packetDigest(input: ArticleModelInput): string { return createHash('sha256').update(JSON.stringify(input)).digest('hex'); }

@@ -1,4 +1,5 @@
 import type { JobLease } from '../shared/contracts.ts';
+import type { DiagnosticDraft, DiagnosticSink } from './diagnostic-log.ts';
 
 export type JobResult = { revisionId: string; inputHash: string; runId: string; result: unknown; assessments?: unknown[]; provenance?: Record<string, unknown>; published?: boolean };
 export type LeasedCaptureInput = { captureId: string; submittedUrl: string | null; capturedAt: string; forwardedText: string | null; mediaJson: string; rawUpdateJson: string };
@@ -14,6 +15,17 @@ export type ProcessorClient = {
   readTelegramMedia?(lease: JobLease, fileId: string, signal: AbortSignal): Promise<{ bytes: Uint8Array; contentType: string }>;
   publishSource?(lease: JobLease, payload: Record<string, unknown>, signal: AbortSignal): Promise<boolean>;
 };
+
+const codePrefixes = ['analysis_', 'api_', 'backup_', 'capture_', 'cleanup_', 'codex_', 'configuration_', 'extract_', 'fact_check_', 'http_', 'job_', 'lease_', 'model_', 'processor_', 'rate_', 'responses_', 'restore_', 'service_', 'source_', 'stage_', 'telegram_', 'authentication_'];
+export function diagnosticCode(value: unknown): string {
+  if (typeof value !== 'string') return 'stage_failed';
+  const code = value.toLowerCase();
+  return /^[a-z][a-z0-9_:-]{0,99}$/.test(code) && codePrefixes.some((prefix) => code.startsWith(prefix)) ? code : 'stage_failed';
+}
+async function writeDiagnostic(sink: DiagnosticSink | undefined, draft: DiagnosticDraft): Promise<void> {
+  if (!sink) return;
+  await sink.record(draft).catch(() => null);
+}
 
 export class ProcessorHttpError extends Error {
   constructor(readonly status: number, readonly errorCode: string, readonly retryAfterSeconds?: number) {
@@ -89,6 +101,7 @@ export async function runSupervisor(client: ProcessorClient, handlers: Readonly<
   onStatus?: (status: 'running' | 'paused' | 'idle' | 'failed', detail?: string) => void;
   wait?: (milliseconds: number, signal: AbortSignal) => Promise<void>;
   initialDetail?: string;
+  diagnostics?: DiagnosticSink;
 }): Promise<void> {
   const wait = options.wait ?? abortableWait;
   if (Object.keys(handlers).length === 0) { options.onStatus?.('paused', 'No processor stages are implemented'); return; }
@@ -96,12 +109,14 @@ export async function runSupervisor(client: ProcessorClient, handlers: Readonly<
   const pausedStageDetails = new Map<string, string>();
   const availabilityDetail = () => [options.initialDetail, ...pausedStageDetails.values()].filter(Boolean).join(';');
   options.onStatus?.('running', options.initialDetail);
+  await writeDiagnostic(options.diagnostics, { stage: 'processor', kind: 'stage_started', severity: 'info', code: 'processor_started' });
   while (!options.signal.aborted) {
     const activeStages = Object.keys(handlers).filter((stage) => !pausedStages.has(stage));
     let lease: JobLease | null;
     try { lease = await client.claim(options.signal, activeStages); }
     catch (error) {
       const message = errorCode(error);
+      await writeDiagnostic(options.diagnostics, { stage: 'processor', kind: 'stage_failed', severity: 'error', code: diagnosticCode(message) });
       options.onStatus?.(pauseCodes.has(message) ? 'paused' : 'failed', message);
       if (pauseCodes.has(message)) return;
       try { await wait(pollingDelay(retryAfter(error)), options.signal); } catch { if (options.signal.aborted) return; throw error; }
@@ -109,9 +124,14 @@ export async function runSupervisor(client: ProcessorClient, handlers: Readonly<
     }
     if (!lease) {
       options.onStatus?.('idle', availabilityDetail());
+      await options.diagnostics?.flush().catch(() => undefined);
       try { await wait(pollMs, options.signal); } catch { if (options.signal.aborted) return; throw new Error('processor_wait_failed'); }
       continue;
     }
+    const stage = lease.stage === 'fact_check' || lease.stage === 'cleanup' ? lease.stage : 'capture';
+    const startedAt = Date.now();
+    await writeDiagnostic(options.diagnostics, { stage, kind: 'stage_started', severity: 'info', code: 'stage_started', jobId: lease.id,
+      articleId: lease.articleId, revisionId: lease.revisionId, attempt: lease.attempt });
     const handler = handlers[lease.stage];
     if (!handler) {
       // Later extraction/model stages are deliberately not implemented in this milestone.
@@ -137,12 +157,29 @@ export async function runSupervisor(client: ProcessorClient, handlers: Readonly<
       const result = await handler(lease, jobController.signal);
       if (jobController.signal.aborted) throw jobController.signal.reason ?? new ProcessorHttpError(409, 'lease_lost');
       if (!result.published) {
-        const published = await client.complete(lease, result, options.signal);
-        if (!published) options.onStatus?.('failed', 'stale_completion_rejected');
-      }
+        const publishStarted = Date.now();
+        await writeDiagnostic(options.diagnostics, { stage: 'publish', kind: 'stage_started', severity: 'info', code: 'publish_started', jobId: lease.id,
+          articleId: lease.articleId, revisionId: lease.revisionId, runId: result.runId, attempt: lease.attempt });
+        let published: boolean;
+        try { published = await client.complete(lease, result, options.signal); }
+        catch (error) {
+          await writeDiagnostic(options.diagnostics, { stage: 'publish', kind: 'stage_failed', severity: 'error', code: diagnosticCode(errorCode(error)), jobId: lease.id,
+            articleId: lease.articleId, revisionId: lease.revisionId, runId: result.runId, attempt: lease.attempt, durationMs: Date.now() - publishStarted });
+          throw error;
+        }
+        if (!published) {
+          await writeDiagnostic(options.diagnostics, { stage: 'publish', kind: 'stage_failed', severity: 'warning', code: 'publish_stale_completion', jobId: lease.id,
+            articleId: lease.articleId, revisionId: lease.revisionId, attempt: lease.attempt, durationMs: Date.now() - startedAt });
+          options.onStatus?.('failed', 'stale_completion_rejected');
+        } else await writeDiagnostic(options.diagnostics, { stage: 'publish', kind: 'stage_completed', severity: 'info', code: 'publish_completed', jobId: lease.id,
+          articleId: lease.articleId, revisionId: lease.revisionId, runId: result.runId, attempt: lease.attempt, durationMs: Date.now() - publishStarted });
+      } else await writeDiagnostic(options.diagnostics, { stage: 'publish', kind: 'stage_completed', severity: 'info', code: 'publish_already_acknowledged', jobId: lease.id,
+        articleId: lease.articleId, revisionId: lease.revisionId, runId: result.runId, attempt: lease.attempt, durationMs: Date.now() - startedAt });
     } catch (error) {
       const cause = jobController.signal.aborted ? jobController.signal.reason ?? error : error;
       const message = errorCode(cause);
+      await writeDiagnostic(options.diagnostics, { stage, kind: 'stage_failed', severity: 'error', code: diagnosticCode(message), jobId: lease.id,
+        articleId: lease.articleId, revisionId: lease.revisionId, attempt: lease.attempt, durationMs: Date.now() - startedAt });
       delaySeconds = retryAfter(cause);
       if (pausesAnalysisStage(message) && lease.stage !== 'capture') {
         try {

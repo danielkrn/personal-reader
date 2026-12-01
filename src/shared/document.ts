@@ -4,7 +4,7 @@ export interface ArticleLink { exactText: string; url: string; start?: number; e
 export type ArticleBlock =
   | { id: string; type: 'paragraph' | 'quote' | 'code'; text: string; links?: ArticleLink[] }
   | { id: string; type: 'heading'; level: 2 | 3; text: string; links?: ArticleLink[] }
-  | { id: string; type: 'list'; ordered: boolean; items: string[]; links?: ArticleLink[] }
+  | { id: string; type: 'list'; ordered: boolean; items: string[]; start?: number; itemValues?: (number | null)[]; continuation?: boolean; links?: ArticleLink[] }
   | { id: string; type: 'image'; objectKey: string; alt: string | null; caption: string | null; sourceUrl?: string | null; width?: number | null; height?: number | null };
 
 export interface ArticleDocument {

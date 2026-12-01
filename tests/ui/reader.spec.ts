@@ -117,7 +117,29 @@ describe('approved reader UI interactions', () => {
     expect(host.textContent).toContain('Original text'); expect(host.textContent).toContain('A retained promotional line.');
     expect(host.querySelector('a[href="https://fieldnotes.example/original?ref=telegram"]')?.textContent).toBe('https://fieldnotes.example/original?ref=telegram');
     expect(host.querySelector('img[alt="Mountain valley"]')?.getAttribute('src')).toContain('/images/image.png');
+    const imageTrigger=host.querySelector<HTMLButtonElement>('.reader-image-trigger')!;imageTrigger.focus();await click('.reader-image-trigger');
+    expect(host.querySelector('[role="dialog"][aria-label="Image gallery"]')).not.toBeNull();
+    expect(host.querySelector('.image-lightbox__count')?.textContent).toBe('1 of 1');
+    await act(async()=>window.dispatchEvent(new KeyboardEvent('keydown',{key:'Escape'})));
+    expect(host.querySelector('[role="dialog"][aria-label="Image gallery"]')).toBeNull();expect(document.activeElement).toBe(imageTrigger);
     expect(requests.some(r => r.url.includes('includeArchived=true'))).toBe(true);
+  });
+
+  it('keeps ordered list numbers across an interleaved image and explicit item value', async () => {
+    const savedBlocks=detail.document.blocks;
+    detail.document.blocks=[
+      {id:'step-before',type:'list',ordered:true,start:4,items:['Before the figure']},
+      {id:'step-image',type:'image',objectKey:'articles/a1/image.png',alt:'Step figure',caption:null},
+      {id:'step-after',type:'list',ordered:true,start:4,continuation:true,items:['After the figure']},
+      {id:'step-explicit',type:'list',ordered:true,start:9,itemValues:[9,null],items:['Explicit nine','Ten']},
+    ];
+    try{
+      await mount(390);await click('.article-open');
+      expect(host.querySelector('ol[start="4"] li')?.textContent).toBe('Before the figure');
+      expect(host.querySelector('ol.list-continuation[start="4"] li')?.textContent).toBe('After the figure');
+      expect(host.querySelector('ol[start="9"] li[value="9"]')?.textContent).toBe('Explicit nine');
+      expect(host.querySelector('ol[start="9"] li:nth-child(2)')?.textContent).toBe('Ten');
+    }finally{detail.document.blocks=savedBlocks}
   });
 
   it('searches on the server, creates categories, persists assessment visibility and restores reading position', async () => {
@@ -126,15 +148,15 @@ describe('approved reader UI interactions', () => {
     await type('input[aria-label="Search articles"]', 'promotional');
     await act(async () => { await new Promise(r => setTimeout(r, 0)); });
     expect(requests.some(r => r.url.includes('q=promotional'))).toBe(true);
-    await click('.utility-button');
+    await click('button[aria-label="Manage categories"]');
     const categoryDialog=host.querySelector<HTMLElement>('.category-dialog')!;
     expect(categoryDialog.getAttribute('aria-modal')).toBe('true');expect(document.activeElement).toBe(categoryDialog.querySelector('input'));
     expect(host.querySelector<HTMLElement>('.library-header')?.inert).toBe(true);
     const dialogButtons=categoryDialog.querySelectorAll<HTMLButtonElement>('button');dialogButtons[1].focus();
     await act(async()=>document.dispatchEvent(new KeyboardEvent('keydown',{key:'Tab',bubbles:true})));expect(document.activeElement).toBe(dialogButtons[0]);
     await act(async()=>document.dispatchEvent(new KeyboardEvent('keydown',{key:'Escape',bubbles:true})));expect(host.querySelector('.category-dialog')).toBeNull();
-    expect(host.querySelector<HTMLElement>('.library-header')?.inert).toBe(false);expect(document.activeElement).toBe(host.querySelector('.utility-button'));
-    await click('.utility-button');
+    expect(host.querySelector<HTMLElement>('.library-header')?.inert).toBe(false);expect(document.activeElement).toBe(host.querySelector('button[aria-label="Manage categories"]'));
+    await click('button[aria-label="Manage categories"]');
     await type('.dialog input', 'Reading');
     await click('.dialog form button');
     expect(requests.some(r => r.url === '/api/categories' && r.method === 'POST' && r.body.name === 'Reading')).toBe(true);

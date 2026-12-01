@@ -3,6 +3,7 @@ import { processorAuth, proxyTelegramMedia } from './telegram.ts';
 import { repairCaptureFeedback, syncCaptureFeedback } from './telegram-feedback.ts';
 import { publishSource } from './source.ts';
 import { FACT_CHECK_POLICY_VERSION, FACT_CHECK_PROMPT_HASH, FACT_CHECK_PROMPT_VERSION } from '../shared/reader-policy.ts';
+import { ingestDiagnostics } from './diagnostics.ts';
 
 const jsonError = (error: string, status: number) => Response.json({ error }, { status });
 const leaseMilliseconds = 10 * 60_000;
@@ -175,6 +176,7 @@ export async function readLeasedCaptureArchive(env: Env, jobId: string, token: s
 export async function handleProcessorRoute(request: Request, env: Env, path: string, now = new Date()): Promise<Response> {
   const denial = processorAuth(request, env);
   if (denial) return denial;
+  if (path === '/api/processor/diagnostics' && request.method === 'POST') return ingestDiagnostics(request, env, now);
   if (path === '/api/processor/claim' && request.method === 'POST') {
     const payload = await body(request);
     if (!payload) return jsonError('Invalid JSON', 400);

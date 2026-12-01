@@ -2,6 +2,7 @@ import { randomBytes } from 'node:crypto';
 import { mkdir, readFile, rename, writeFile } from 'node:fs/promises';
 import { dirname, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { createLocalDiagnosticSink } from './local-diagnostics.mjs';
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 const workerUrl = 'http://127.0.0.1:8787';
@@ -104,13 +105,14 @@ function senderIdOf(update) {
   return Number.isSafeInteger(senderId) ? String(senderId) : null;
 }
 
-export async function forwardUpdate({ update, token, secret, allowedSenderIds, fetchImpl = fetch, saveOffset, signal, workerUrl: intakeUrl = workerUrl }) {
+export async function forwardUpdate({ update, token, secret, allowedSenderIds, fetchImpl = fetch, saveOffset, signal, workerUrl: intakeUrl = workerUrl, diagnostics }) {
   if (!Number.isSafeInteger(update?.update_id) || update.update_id < 0) throw new Error('Telegram delivered an update without a valid ID; polling is paused.');
   const nextOffset = update.update_id + 1;
   const senderId = senderIdOf(update);
   if (senderId === null) throw new Error('Telegram update has no verifiable sender; offset was not advanced.');
   if (!allowedSenderIds.includes(senderId)) {
     await saveOffset(nextOffset);
+    await diagnostics?.record({ stage: 'telegram_bridge', kind: 'notice', severity: 'warning', code: 'telegram_sender_disallowed' });
     return 'disallowed';
   }
   let response;
@@ -121,9 +123,11 @@ export async function forwardUpdate({ update, token, secret, allowedSenderIds, f
       body: JSON.stringify(update), signal: AbortSignal.any([signal ?? new AbortController().signal, AbortSignal.timeout(12_000)]),
     });
   } catch {
+    await diagnostics?.record({ stage: 'telegram_bridge', kind: 'stage_failed', severity: 'error', code: 'telegram_intake_unavailable' });
     throw new LocalIntakeError('Local intake request failed; Telegram offset was not advanced.', true);
   }
   if (!response.ok) {
+    await diagnostics?.record({ stage: 'telegram_bridge', kind: 'stage_failed', severity: response.status >= 500 ? 'error' : 'warning', code: `telegram_intake_http_${response.status}` });
     throw new LocalIntakeError(`Local intake returned HTTP ${response.status}; Telegram offset was not advanced.`, response.status === 429 || response.status >= 500);
   }
   let result;
@@ -132,6 +136,7 @@ export async function forwardUpdate({ update, token, secret, allowedSenderIds, f
     throw new LocalIntakeError('Local intake did not confirm a durable capture; Telegram offset was not advanced.');
   }
   await saveOffset(nextOffset);
+  await diagnostics?.record({ stage: 'telegram_bridge', kind: 'stage_completed', severity: 'info', code: 'telegram_capture_ack' });
   return 'accepted';
 }
 
@@ -164,8 +169,9 @@ async function backoff(signal, attempt) {
   });
 }
 
-export async function runPoller({ token, secret, allowedSenderIds, pairingUpdateId, initialOffset, fetchImpl = fetch, getOffset, saveOffset, signal, log = console.log, workerUrl: intakeUrl = workerUrl }) {
+export async function runPoller({ token, secret, allowedSenderIds, pairingUpdateId, initialOffset, fetchImpl = fetch, getOffset, saveOffset, signal, log = console.log, workerUrl: intakeUrl = workerUrl, diagnostics }) {
   if (!validBotToken(token) || !secret || !validSenderIds(allowedSenderIds)) throw new Error('Local Telegram polling configuration is incomplete.');
+  await diagnostics?.record({ stage: 'telegram_bridge', kind: 'stage_started', severity: 'info', code: 'telegram_bridge_started' });
   const lifetime = signal ?? new AbortController().signal;
   const webhookSignal = AbortSignal.any([lifetime, AbortSignal.timeout(35_000)]);
   await assertNoWebhook(token, fetchImpl, webhookSignal);
@@ -181,7 +187,7 @@ export async function runPoller({ token, secret, allowedSenderIds, pairingUpdate
       const params = { timeout: pollTimeoutSeconds, allowed_updates: ['message', 'edited_message', 'channel_post'] };
       if (currentOffset !== null) params.offset = currentOffset;
       const updates = await telegramApi(token, 'getUpdates', params, fetchImpl, AbortSignal.any([lifetime, AbortSignal.timeout(35_000)]));
-      await processUpdateBatch({ updates: Array.isArray(updates) ? updates : [], token, secret, allowedSenderIds, pairingUpdateId, fetchImpl, signal: lifetime, saveOffset: (offset) => persistOffset(offset, bot.id), workerUrl: intakeUrl });
+      await processUpdateBatch({ updates: Array.isArray(updates) ? updates : [], token, secret, allowedSenderIds, pairingUpdateId, fetchImpl, signal: lifetime, saveOffset: (offset) => persistOffset(offset, bot.id), workerUrl: intakeUrl, diagnostics });
       failures = 0;
     } catch (error) {
       if (lifetime.aborted) break;
@@ -193,6 +199,7 @@ export async function runPoller({ token, secret, allowedSenderIds, pairingUpdate
         throw new Error(`Telegram rejected local polling (HTTP ${error.status}). Check the bot token and try again.`);
       }
       failures += 1;
+      await diagnostics?.record({ stage: 'telegram_bridge', kind: 'stage_failed', severity: 'error', code: error instanceof TelegramApiError ? `telegram_api_http_${error.status}` : error instanceof LocalIntakeError ? 'telegram_intake_retry' : 'telegram_poll_retry' });
       // Never include Telegram's URL, token, message text, or raw API description in logs.
       log(error instanceof LocalIntakeError
         ? `Local intake retry ${Math.min(failures, 6)} (network or rate limit; update remains queued).`
@@ -206,10 +213,13 @@ async function main() {
   const config = await readLocalTelegramConfig();
   if (!config) throw new Error('No local Telegram config found. Run npm run local:telegram:setup first.');
   const controller = new AbortController();
+  const diagnostics = createLocalDiagnosticSink({ url: process.env.READER_DIAGNOSTICS_URL ?? process.env.READER_PROCESSOR_URL,
+    token: process.env.READER_DIAGNOSTICS_TOKEN ?? process.env.READER_PROCESSOR_TOKEN,
+    spoolDirectory: process.env.READER_DIAGNOSTICS_DIRECTORY ?? resolve(root, '.reader-data/diagnostics') });
   const stop = () => controller.abort();
   process.once('SIGINT', stop); process.once('SIGTERM', stop);
   try {
-    await runPoller({ token: config.botToken, secret: process.env.READER_TELEGRAM_WEBHOOK_SECRET, allowedSenderIds: config.allowedSenderIds, pairingUpdateId: config.pairingUpdateId, initialOffset: config.offset, signal: controller.signal });
+    await runPoller({ token: config.botToken, secret: process.env.READER_TELEGRAM_WEBHOOK_SECRET, allowedSenderIds: config.allowedSenderIds, pairingUpdateId: config.pairingUpdateId, initialOffset: config.offset, signal: controller.signal, diagnostics });
   } finally {
     process.removeListener('SIGINT', stop); process.removeListener('SIGTERM', stop);
   }

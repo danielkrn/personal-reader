@@ -14,6 +14,7 @@ export class SQLiteD1 {
     this.db.exec(readFileSync(resolve(process.cwd(), 'migrations/0006_plain_text_search.sql'), 'utf8'));
     this.db.exec(readFileSync(resolve(process.cwd(), 'migrations/0007_fact_check_active_job.sql'), 'utf8'));
     this.db.exec(readFileSync(resolve(process.cwd(), 'migrations/0008_capture_source_archive.sql'), 'utf8'));
+    this.db.exec(readFileSync(resolve(process.cwd(), 'migrations/0009_diagnostic_events.sql'), 'utf8'));
   }
   prepare(sql: string) {
     let values: unknown[] = [];
@@ -44,6 +45,7 @@ export class SQLiteD1 {
       return results;
     } catch (error) { this.db.exec('ROLLBACK'); throw error; }
   }
+  exec(sql: string) { this.db.exec(sql); }
   close() { this.db.close(); }
 }
 

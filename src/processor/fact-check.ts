@@ -18,7 +18,7 @@ const CLAIM_SCHEMA = {
   } } },
 };
 type SearchReceipt = { url: string; title?: string };
-type Options = { apiKey: string; model: string; fetcher?: typeof fetch; fetchPage?: (url: string, signal: AbortSignal) => Promise<SourceCapture>; now?: () => Date; signal?: AbortSignal; requestTimeoutMs?: number; jobTimeoutMs?: number };
+type Options = { apiKey: string; model: string; fetcher?: typeof fetch; fetchPage?: (url: string, signal: AbortSignal) => Promise<SourceCapture>; now?: () => Date; signal?: AbortSignal; requestTimeoutMs?: number; jobTimeoutMs?: number; onUsage?: (usage: { inputTokens?: number; outputTokens?: number; cachedInputTokens?: number; status: 'reported'|'partial' }) => void | Promise<void> };
 function blocks(document: ArticleDocument) { return document.blocks.filter((b) => b.type !== 'image').map((b) => ({ id: b.id, text: b.type === 'list' ? b.items.join('\n') : b.text })).filter((b) => b.text.trim()).slice(0, 400); }
 function outputText(response: any): string {
   if (response?.status !== 'completed' || !Array.isArray(response.output)) throw new Error('fact_check_incomplete_response');
@@ -112,6 +112,14 @@ async function runFactCheckJob(input: { articleId: string; revisionId: string; i
     throw error;
   } finally {clearTimeout(deadline);signal.removeEventListener('abort',onAbort)}
   let responseEnvelope:any;try{responseEnvelope=JSON.parse(responseText)}catch(error){if(error instanceof Error&&error.message==='fact_check_response_too_large')throw error;throw new Error('fact_check_invalid_response')}
+  const rawUsage=responseEnvelope?.usage;
+  if(rawUsage&&typeof rawUsage==='object'){
+    const count=(value:unknown)=>Number.isSafeInteger(value)&&Number(value)>=0?Number(value):undefined;
+    const inputTokens=count(rawUsage.input_tokens),outputTokens=count(rawUsage.output_tokens),
+      cachedInputTokens=count(rawUsage.input_tokens_details&&typeof rawUsage.input_tokens_details==='object'?(rawUsage.input_tokens_details as Record<string,unknown>).cached_tokens:undefined);
+    await options.onUsage?.({...(inputTokens===undefined?{}:{inputTokens}),...(outputTokens===undefined?{}:{outputTokens}),...(cachedInputTokens===undefined?{}:{cachedInputTokens}),
+      status:inputTokens!==undefined&&outputTokens!==undefined&&cachedInputTokens!==undefined?'reported':'partial'});
+  }
   const { candidates, receipts } = parseSearch(responseEnvelope);
   const allowed = new Map(receipts.map((r) => [r.url, r]));
   const textById = new Map(blocks(input.document).map((b) => [b.id, b.text]));

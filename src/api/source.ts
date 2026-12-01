@@ -2,7 +2,7 @@ import type { ArticleDocument, Env } from '../shared/contracts.ts';
 import { imageSignature } from '../shared/images.ts';
 import { CLEANUP_PROMPT_HASH, CLEANUP_PROMPT_VERSION, READER_POLICY_VERSION } from '../shared/reader-policy.ts';
 
-type Payload = { leaseToken?: unknown; rawUpdateJson?: unknown; rawHtmlBase64?: unknown; document?: unknown; finalUrl?: unknown; canonicalUrl?: unknown; sourceName?: unknown; title?: unknown; author?: unknown; publishedAt?: unknown; generatedTitle?: unknown; media?: unknown };
+type Payload = { leaseToken?: unknown; rawUpdateJson?: unknown; rawHtmlBase64?: unknown; sourceContentType?: unknown; rawSourceUrl?: unknown; document?: unknown; finalUrl?: unknown; canonicalUrl?: unknown; sourceName?: unknown; title?: unknown; author?: unknown; publishedAt?: unknown; generatedTitle?: unknown; media?: unknown };
 type MediaAsset = { id: string; base64: string; contentType: string; caption: string | null; alt: string | null; sourceUrl: string | null };
 const jsonError = (error: string, status: number) => Response.json({ error }, { status });
 const enc = new TextEncoder();
@@ -18,7 +18,15 @@ async function hashBytes(value: Uint8Array): Promise<string> {
 function decode64(input: string): Uint8Array { const binary = atob(input); return Uint8Array.from(binary, (char) => char.charCodeAt(0)); }
 function validDocument(value: unknown): value is ArticleDocument {
   return !!value && typeof value === 'object' && Array.isArray((value as ArticleDocument).blocks) &&
-    (value as ArticleDocument).blocks.every((block) => !!block && typeof block === 'object' && typeof block.id === 'string' && ['paragraph','heading','list','quote','code','image'].includes(block.type));
+    (value as ArticleDocument).blocks.every((block) => {
+      if (!block || typeof block !== 'object' || typeof block.id !== 'string' || !['paragraph','heading','list','quote','code','image'].includes(block.type)) return false;
+      if (block.type !== 'list') return true;
+      const integer = (number: unknown) => Number.isSafeInteger(number) && Number(number) >= -1_000_000 && Number(number) <= 1_000_000;
+      return typeof block.ordered === 'boolean' && Array.isArray(block.items) && block.items.every((item) => typeof item === 'string') &&
+        (block.start === undefined || block.ordered && integer(block.start)) &&
+        (block.continuation === undefined || typeof block.continuation === 'boolean') &&
+        (block.itemValues === undefined || block.ordered && Array.isArray(block.itemValues) && block.itemValues.length === block.items.length && block.itemValues.every((item) => item === null || integer(item)));
+    });
 }
 const imageTypes = new Set(['image/jpeg','image/png','image/gif','image/webp','image/avif']);
 function validMedia(value: unknown): value is MediaAsset[] {
@@ -51,6 +59,13 @@ export async function publishSource(env: Env, jobId: string, payload: Payload, n
   if (payload.finalUrl !== null && payload.finalUrl !== undefined && typeof payload.finalUrl !== 'string') return 'invalid';
   if (payload.canonicalUrl !== null && payload.canonicalUrl !== undefined && typeof payload.canonicalUrl !== 'string') return 'invalid';
   if (payload.rawHtmlBase64 !== null && payload.rawHtmlBase64 !== undefined && typeof payload.rawHtmlBase64 !== 'string') return 'invalid';
+  const sourceContentType = payload.sourceContentType === undefined || payload.sourceContentType === null ? 'text/html' : payload.sourceContentType;
+  if (typeof sourceContentType !== 'string' || sourceContentType.length > 120 || !/^[a-z0-9][a-z0-9!#$&^_.+-]*\/[a-z0-9][a-z0-9!#$&^_.+-]*$/i.test(sourceContentType)) return 'invalid';
+  let rawSourceUrl: string | null = null;
+  if (payload.rawSourceUrl !== null && payload.rawSourceUrl !== undefined) {
+    if (typeof payload.rawSourceUrl !== 'string' || payload.rawSourceUrl.length > 2048) return 'invalid';
+    try { const parsed = new URL(payload.rawSourceUrl); if (!['http:','https:'].includes(parsed.protocol) || parsed.username || parsed.password) return 'invalid'; rawSourceUrl = parsed.href; } catch { return 'invalid'; }
+  }
   if (payload.media !== undefined && !validMedia(payload.media)) return 'invalid';
   if (!env.ARTICLE_FILES) return 'unavailable';
   const leaseTime = now.toISOString();
@@ -82,7 +97,7 @@ export async function publishSource(env: Env, jobId: string, payload: Payload, n
   if (rawBytes.byteLength > 5 * 1024 * 1024) return 'invalid';
   let rawUpdate: unknown;
   try { rawUpdate = JSON.parse(payload.rawUpdateJson); } catch { return 'invalid'; }
-  const capturedArchive = JSON.stringify({ rawUpdate, submittedUrl: lease.submittedUrl, capturedAt: lease.capturedAt, sourceCapture: { finalUrl, contentType: 'text/html' } });
+  const capturedArchive = JSON.stringify({ rawUpdate, submittedUrl: lease.submittedUrl, capturedAt: lease.capturedAt, sourceCapture: { finalUrl, contentType: sourceContentType, ...(rawSourceUrl ? { fetchUrl: rawSourceUrl } : {}) } });
   const decodedMedia: { metadata: MediaAsset; bytes: Uint8Array; digest: string }[] = [];
   try {
     for (const asset of mediaAssets) {
@@ -131,7 +146,8 @@ export async function publishSource(env: Env, jobId: string, payload: Payload, n
       await env.ARTICLE_FILES!.put(`${contentPrefix}/images/${metadata.id}`, bytes, { httpMetadata: { contentType: metadata.contentType, cacheControl: 'private, max-age=31536000, immutable' }, customMetadata: { sourceUrl: metadata.sourceUrl ?? '', caption: metadata.caption ?? '' } });
     }),
   ]);
-  const metadataJson = JSON.stringify({ submittedUrl: lease.submittedUrl, finalUrl, contentType: 'text/html', documentHash: finalDocumentHash, rawHtmlHash: await hashBytes(rawBytes), attempt: lease.attempt, availability: 'ready' });
+  const rawSourceHash = await hashBytes(rawBytes);
+  const metadataJson = JSON.stringify({ submittedUrl: lease.submittedUrl, finalUrl, contentType: sourceContentType, sourceContentType, rawSourceUrl, documentHash: finalDocumentHash, rawHtmlHash: rawSourceHash, rawSourceHash, attempt: lease.attempt, availability: 'ready' });
   // D1's per-row bound counts UTF-8 bytes across every stored field. Leave headroom for
   // SQLite record encoding and avoid relying on the HTML fetch limit as a row-size limit.
   const rowBytes = [revisionId, articleId, captureId, title.title, sourceName, author ?? '', publishedAt ?? '', lease.submittedUrl ?? '', finalUrl ?? '', canonicalUrl ?? '', documentJson, documentKey, metadataJson, htmlKey, inputHash]
@@ -140,7 +156,7 @@ export async function publishSource(env: Env, jobId: string, payload: Payload, n
     const archiveKey = `captures/${captureId}/attempt-${lease.attempt}/${inputHash}/source-archive.json`;
     const archive = { schema: 'personal-reader-source-archive-v1', captureId, submittedUrl: lease.submittedUrl, finalUrl,
       canonicalUrl, capturedAt: lease.capturedAt, inputHash, rawTelegramKey: rawKey, rawTelegramSha256: await hash(payload.rawUpdateJson),
-      rawSourceKey: htmlKey, rawSourceSha256: await hashBytes(rawBytes), documentKey, documentSha256: finalDocumentHash,
+      rawSourceKey: htmlKey, rawSourceSha256: rawSourceHash, rawSourceContentType: sourceContentType, rawSourceUrl, documentKey, documentSha256: finalDocumentHash,
       images: decodedMedia.map(({ metadata, bytes, digest }) => ({ id: metadata.id, objectKey: `${contentPrefix}/images/${metadata.id}`, sha256: digest,
         byteLength: bytes.byteLength, contentType: metadata.contentType, sourceUrl: metadata.sourceUrl, caption: metadata.caption, alt: metadata.alt })) };
     await env.ARTICLE_FILES.put(archiveKey, JSON.stringify(archive), { httpMetadata: { contentType: 'application/json', contentDisposition: 'attachment; filename="source-archive.json"' } });

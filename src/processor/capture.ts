@@ -4,6 +4,7 @@ import { fetchSource, FetchError } from './fetch.ts';
 import type { JobHandler, LeasedCaptureInput, ProcessorClient } from './main.ts';
 import { ProcessorHttpError } from './main.ts';
 import { imageSignature } from '../shared/images.ts';
+import type { DiagnosticSink } from './diagnostic-log.ts';
 
 const MAX_MEDIA = 30;
 const MEDIA_WIRE_LIMIT = 28 * 1024 * 1024;
@@ -63,8 +64,16 @@ function forwardedAttribution(message: TelegramMessage): { sourceName: string | 
 }
 function base64Size(bytes: Uint8Array): number { return Math.ceil(bytes.byteLength / 3) * 4; }
 
-export function createCaptureHandler(client: ProcessorClient, options: { fetchSource?: typeof fetchSource; extractDocument?: typeof extractDocument } = {}): JobHandler {
+export function createCaptureHandler(client: ProcessorClient, optionsOrDiagnostics: { fetchSource?: typeof fetchSource; extractDocument?: typeof extractDocument } | DiagnosticSink = {}, diagnosticsOverride?: DiagnosticSink): JobHandler {
+  const diagnostics = 'record' in optionsOrDiagnostics ? optionsOrDiagnostics : diagnosticsOverride;
+  const options = 'record' in optionsOrDiagnostics ? {} : optionsOrDiagnostics;
   return async (lease, signal) => {
+    const record = async (stage: 'capture'|'source_fetch'|'extract'|'source_store', kind: 'stage_started'|'stage_completed'|'stage_failed', code: string, durationMs?: number) => {
+      await diagnostics?.record({ stage, kind, severity: kind === 'stage_failed' ? 'warning' : 'info', code, jobId: lease.id, ...(lease.articleId ? { articleId: lease.articleId } : {}), ...(lease.revisionId ? { revisionId: lease.revisionId } : {}), attempt: lease.attempt, ...(durationMs === undefined ? {} : { durationMs }) });
+    };
+    const captureStartedAt = Date.now();
+    await record('capture', 'stage_started', 'capture_started');
+    try {
     if (!client.readCapture || !client.readTelegramMedia || !client.publishSource) throw new ProcessorHttpError(503, 'capture_client_not_configured');
     const input = await client.readCapture(lease, signal);
     const rawMessage = messageFrom(input.rawUpdateJson);
@@ -74,12 +83,16 @@ export function createCaptureHandler(client: ProcessorClient, options: { fetchSo
     const forwardedPost = !!message.forward_origin;
     let source: SourceCapture;
     if (input.submittedUrl && !forwardedPost && !explicitPost) {
+      const sourceStartedAt = Date.now(); await record('source_fetch', 'stage_started', 'source_fetch_started');
       try { source = await (options.fetchSource ?? fetchSource)(input.submittedUrl, { capturedAt: input.capturedAt, signal }); }
       catch (error) {
-        if (!(error instanceof FetchError) || !['unsafe_url','unsafe_destination','response_too_large','unsupported_charset','too_many_redirects','redirect_without_location'].includes(error.code)) throw error;
+        await record('source_fetch', 'stage_failed', error instanceof FetchError ? ['unsafe_url','unsafe_destination','response_too_large','unsupported_charset','too_many_redirects','redirect_without_location','request_timeout','source_unavailable'].includes(error.code) ? error.code : 'source_fetch_failed' : 'source_fetch_failed', Date.now() - sourceStartedAt);
+        if (!(error instanceof FetchError) || !['unsafe_url','unsafe_destination','response_too_large','unsupported_charset','too_many_redirects','redirect_without_location','request_timeout','source_unavailable'].includes(error.code)) throw error;
         source = { submittedUrl: input.submittedUrl, finalUrl: null, status: null, contentType: null, rawBytes: null, rawHtml: null, text: null,
           media: [], capturedAt: input.capturedAt, incompleteReason: error.code };
       }
+      if (!source.incompleteReason) await record('source_fetch', 'stage_completed', 'source_fetch_completed', Date.now() - sourceStartedAt);
+      else if (source.incompleteReason === 'source_blocked' || source.incompleteReason === 'source_unavailable') await record('source_fetch', 'stage_failed', source.incompleteReason, Date.now() - sourceStartedAt);
     } else {
       const text = explicitPost ? message.text ?? message.caption ?? '' : input.forwardedText ?? '';
       source = { submittedUrl: input.submittedUrl, finalUrl: null, status: null, contentType: null, rawBytes: null, rawHtml: null,
@@ -114,6 +127,7 @@ export function createCaptureHandler(client: ProcessorClient, options: { fetchSo
       const asset = { id, bytes: result.bytes, contentType: result.contentType, caption: message.caption ?? null, alt: null, sourceUrl: null };
       mediaAssets.push(asset); source.media.push(asset);
     }
+    const extractStartedAt = Date.now(); await record('extract', 'stage_started', 'extract_started');
     let extractedDocument: ArticleDocument | null = source.text === null ? (options.extractDocument ?? extractDocument)(source) : null;
     const fetchedBodyAvailable = !!extractedDocument?.blocks.some((block) => block.type === 'paragraph' || block.type === 'quote' || block.type === 'code' || block.type === 'list');
     const unavailableExtractedBody = extractedDocument?.warnings?.some((warning) => ['source_blocked', 'source_unavailable', 'article_body_not_found', 'missing_body'].includes(warning)) ?? false;
@@ -132,8 +146,9 @@ export function createCaptureHandler(client: ProcessorClient, options: { fetchSo
     // Convert into a deliberately small wire form: raw byte arrays never accompany base64.
     const mediaPayload = mediaAssets.map(({ bytes, ...metadata }) => ({ ...metadata, base64: toBase64(bytes) }));
     const document: ArticleDocument = extractedDocument ?? (options.extractDocument ?? extractDocument)(source);
+    await record('extract', document.completeness === 'incomplete' ? 'stage_failed' : 'stage_completed', document.completeness === 'incomplete' ? 'capture_incomplete' : 'extract_completed', Date.now() - extractStartedAt);
     document.captureKind = input.submittedUrl && !forwardedPost && !explicitPost
-      ? source.text !== null ? 'supplied_fallback' : source.rawHtml && document.blocks.length ? 'fetched_link' : 'blocked_link'
+      ? source.text !== null ? 'supplied_fallback' : (source.rawHtml || source.document) && document.blocks.length ? 'fetched_link' : 'blocked_link'
       : 'telegram_post';
     if (source.text === null) {
       const included = new Set(document.blocks.filter((block) => block.type === 'image').map((block) => block.objectKey));
@@ -144,14 +159,24 @@ export function createCaptureHandler(client: ProcessorClient, options: { fetchSo
     }
     const telegram = forwardedAttribution(message);
     const linkedArticle = !!input.submittedUrl && !forwardedPost && !explicitPost;
-    const published = await client.publishSource(lease, { rawUpdateJson: input.rawUpdateJson, rawHtmlBase64: source.rawBytes ? toBase64(source.rawBytes) : null,
+    const storeStartedAt = Date.now(); await record('source_store', 'stage_started', 'source_store_started');
+    let published: boolean;
+    try { published = await client.publishSource(lease, { rawUpdateJson: input.rawUpdateJson, rawHtmlBase64: source.rawBytes ? toBase64(source.rawBytes) : null,
+      sourceContentType: source.contentType, rawSourceUrl: source.captureUrl ?? source.finalUrl,
       finalUrl: source.finalUrl, canonicalUrl: source.canonicalUrl ?? null,
       sourceName: linkedArticle ? document.sourceMetadata?.siteName ?? null : telegram.sourceName ?? document.sourceMetadata?.siteName ?? null,
       author: linkedArticle ? document.sourceMetadata?.author ?? null : telegram.author ?? null,
       publishedAt: linkedArticle ? document.sourceMetadata?.publishedAt ?? null : telegram.publishedAt,
-      document, media: mediaPayload }, signal);
+      document, media: mediaPayload }, signal); }
+    catch (error) { await record('source_store', 'stage_failed', error instanceof ProcessorHttpError ? `source_store_${error.status}` : 'source_store_failed', Date.now() - storeStartedAt); throw error; }
+    await record('source_store', 'stage_completed', 'source_store_completed', Date.now() - storeStartedAt);
     if (!published) throw new ProcessorHttpError(409, 'lease_lost');
+    await record('capture', 'stage_completed', 'capture_completed', Date.now() - captureStartedAt);
     return { revisionId: '', inputHash: '', runId: '', result: {}, published: true };
+    } catch (error) {
+      await record('capture', 'stage_failed', error instanceof ProcessorHttpError ? `capture_http_${error.status}` : error instanceof FetchError ? error.code : 'capture_failed', Date.now() - captureStartedAt);
+      throw error;
+    }
   };
 }
 

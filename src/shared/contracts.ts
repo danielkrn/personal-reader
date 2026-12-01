@@ -11,6 +11,8 @@ export interface SourceCapture {
   rawBytes: Uint8Array | null;
   rawHtml: string | null;
   text: string | null;
+  document?: ArticleDocument;
+  captureUrl?: string | null;
   links?: import('./document.ts').SourceLink[];
   media: { id: string; bytes: Uint8Array; contentType: string; caption: string | null; alt: string | null; sourceUrl: string | null }[];
   capturedAt: string;

@@ -19,6 +19,22 @@
 
 **Scope:** Text articles/posts and related images. No multi-user accounts, native mobile app, automatic translation or rewriting. Videos, audio and PDF extraction are outside the initial brief. Factual checking follows the reliable capture-and-reading workflow.
 
+## Mixed content and images
+
+These requirements apply to every supported source, including ordinary websites, social posts and supplied Telegram content. An article can mix exact text, links, images and captions, or consist mainly of images. A low word count is not evidence that an image-led article is empty.
+
+- Keep useful images at their original positions among the text, in source order. Preserve their captions, contextual links and attribution without rewriting or OCR substitution.
+- Identify article images from the content region, figures and source attachments. Exclude unrelated avatars, navigation icons, tracking assets and ads; dimensions or filenames alone do not establish relevance.
+- Store accepted image files with the immutable source version. Show an explicit incomplete state and a positioned placeholder if a meaningful image cannot be retrieved.
+- Open images in a minimal lightbox with previous/next controls in reading order, keyboard navigation and a clear close action. Respect the current original/hidden-content view when choosing gallery images.
+- Retain media references that are useful to the article. Native video/audio extraction and playback remain outside v1.
+
+## Technical details
+
+Provide an owner-only Technical details view from Articles and the article menu. Record structured, content-free progress and errors across capture, extraction, storage, analysis, publication and Telegram feedback. Keep offline events in a durable local spool until acknowledged and include stored diagnostics in backup/restore.
+
+Show reported model input/output tokens, cached input as a subset, model/backend and run status. Missing usage is unknown, never zero. Totals describe recorded reader runs rather than the owner's entire ChatGPT account or a separately billed API cost. Preserve any usage reported by failed or rejected runs; historical runs without recoverable counts stay explicitly unknown.
+
 **Technical constraint:** Telegram retains unreceived bot updates for at most 24 hours, which is why durable intake must operate independently of the sleeping laptop. An item captured as a link may still become unavailable at the source before processing; the UI must report this honestly.
 
 **References:** [Linear interface](https://linear.app/now/behind-the-latest-design-refresh), [Matter](https://www.getmatter.com/), [Reader appearance controls](https://docs.readwise.io/reader/docs/faqs/appearance), [Telegram update retention](https://core.telegram.org/bots/api#getting-updates), [Codex noninteractive processing](https://developers.openai.com/codex/noninteractive).

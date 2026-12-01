@@ -4,14 +4,16 @@ import { createHash } from 'node:crypto';
 import { mkdir, readFile, rename, rm, stat, writeFile } from 'node:fs/promises';
 import { dirname, join, resolve } from 'node:path';
 
-export const tables = ['captures', 'categories', 'articles', 'article_versions', 'jobs', 'analysis_runs'] as const;
+export const legacyTables = ['captures', 'categories', 'articles', 'article_versions', 'jobs', 'analysis_runs'] as const;
+export const tables = [...legacyTables, 'diagnostic_events'] as const;
 const schemas = [
   `CREATE TABLE captures(id TEXT,telegram_update_id INTEGER,telegram_message_id INTEGER,submitted_url TEXT,captured_at TEXT,raw_object_key TEXT,forwarded_text TEXT,media_json TEXT,created_at TEXT,raw_update_json TEXT,source_archive_object_key TEXT)`,
   `CREATE TABLE categories(id TEXT,name TEXT,color TEXT,created_at TEXT)`,
   `CREATE TABLE articles(id TEXT,current_version_id TEXT,captured_at TEXT,archived INTEGER,bookmarked INTEGER,assessments_visible INTEGER,category_id TEXT,topics_json TEXT,manual_order INTEGER,created_at TEXT,updated_at TEXT,reading_position_json TEXT)`,
   `CREATE TABLE article_versions(id TEXT,article_id TEXT,capture_id TEXT,revision INTEGER,title TEXT,generated_title INTEGER,source_name TEXT,author TEXT,published_at TEXT,reading_minutes INTEGER,source_url TEXT,canonical_url TEXT,document_json TEXT,document_object_key TEXT,metadata_json TEXT,raw_html_object_key TEXT,input_hash TEXT,created_at TEXT,original_url TEXT)`,
   `CREATE TABLE jobs(id TEXT,article_id TEXT,capture_id TEXT,revision_id TEXT,stage TEXT,status TEXT,lease_token TEXT,lease_expires_at TEXT,heartbeat_at TEXT,attempt INTEGER,retry_after TEXT,input_hash TEXT,error_code TEXT,provenance_json TEXT,created_at TEXT,updated_at TEXT,policy_snapshot_json TEXT)`,
-  `CREATE TABLE analysis_runs(id TEXT,revision_id TEXT,stage TEXT,status TEXT,input_hash TEXT,provenance_json TEXT,result_json TEXT,assessments_json TEXT,created_at TEXT)`
+  `CREATE TABLE analysis_runs(id TEXT,revision_id TEXT,stage TEXT,status TEXT,input_hash TEXT,provenance_json TEXT,result_json TEXT,assessments_json TEXT,created_at TEXT)`,
+  `CREATE TABLE diagnostic_events(id TEXT,event_at TEXT,stage TEXT,kind TEXT,severity TEXT,code TEXT,job_id TEXT,article_id TEXT,revision_id TEXT,run_id TEXT,attempt INTEGER,model TEXT,backend TEXT,duration_ms INTEGER,input_tokens INTEGER,output_tokens INTEGER,cached_input_tokens INTEGER,usage_status TEXT,created_at TEXT)`
 ];
 const sha = (b: Uint8Array) => createHash('sha256').update(b).digest('hex');
 export type BackupObject = { bytes: Uint8Array };
@@ -102,7 +104,7 @@ export async function runBackup(options:{destination:string;bucket:string;accoun
       const index=fileEntries.length;const rel=`objects/${index}`;await mkdir(join(stage,'objects'),{recursive:true});await writeFile(join(stage,rel),bytes,{flag:'wx'});
       fileEntries.push({key,path:rel,sha256:sha(bytes),byteLength:bytes.byteLength,httpMetadata:{contentType,contentDisposition,...(cacheControl?{cacheControl}:{})}});fetched.add(key);
     }
-    const manifest={format:'personal-reader-backup-v2',createdAt:new Date().toISOString(),accountId:options.accountId,bucket:options.bucket,tables,records,files:fileEntries};
+    const manifest={format:'personal-reader-backup-v3',createdAt:new Date().toISOString(),accountId:options.accountId,bucket:options.bucket,tables,records,files:fileEntries};
     await writeFile(join(stage,'manifest.json'),JSON.stringify(manifest,null,2),{flag:'wx'});await rename(stage,destination);return{status:'written',files:fileEntries.length,destination};
   }catch(error){await rm(stage,{recursive:true,force:true});throw error;}
 }

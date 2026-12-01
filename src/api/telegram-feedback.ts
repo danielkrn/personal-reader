@@ -1,4 +1,5 @@
 import type { Env } from '../shared/contracts.ts';
+import { writeDiagnosticEvent } from './diagnostics.ts';
 
 export type TelegramFeedbackStatus = 'received' | 'processing' | 'ready' | 'incomplete' | 'failed';
 
@@ -177,24 +178,36 @@ export async function syncCaptureFeedback(env: Env, captureId: string, fetcher: 
       continue;
     }
     if (pointer.messageId === null) {
+      await writeDiagnosticEvent(env, { stage: 'telegram_feedback', kind: 'stage_started', severity: 'info', code: 'telegram_feedback_send_started', jobId: job.id }).catch(() => undefined);
       const payload: Record<string, unknown> = { chat_id: pointer.chatId, text: messages[status] };
       if (pointer.replyToMessageId !== null) payload.reply_parameters = { message_id: pointer.replyToMessageId, allow_sending_without_reply: true };
       const response = await telegramCall(token, 'sendMessage', payload, fetcher);
       const messageId = response?.result?.message_id;
       if (!Number.isSafeInteger(messageId) || (messageId as number) <= 0) {
+        await writeDiagnosticEvent(env, { stage: 'telegram_feedback', kind: 'stage_failed', severity: 'warning', code: 'telegram_feedback_send_failed', jobId: job.id }).catch(() => undefined);
         await clearReservation(env, job.id, reservationToken).catch(() => undefined);
         return;
       }
-      if (!await updateMessage(env, job.id, reservationToken, messageId as number, status).catch(() => false)) return;
+      if (!await updateMessage(env, job.id, reservationToken, messageId as number, status).catch(() => false)) {
+        await writeDiagnosticEvent(env, { stage: 'telegram_feedback', kind: 'stage_failed', severity: 'error', code: 'telegram_feedback_state_write_failed', jobId: job.id }).catch(() => undefined);
+        return;
+      }
+      await writeDiagnosticEvent(env, { stage: 'telegram_feedback', kind: 'stage_completed', severity: 'info', code: 'telegram_feedback_send_completed', jobId: job.id }).catch(() => undefined);
     } else {
+      await writeDiagnosticEvent(env, { stage: 'telegram_feedback', kind: 'stage_started', severity: 'info', code: 'telegram_feedback_edit_started', jobId: job.id }).catch(() => undefined);
       const response = await telegramCall(token, 'editMessageText', {
         chat_id: pointer.chatId, message_id: pointer.messageId, text: messages[status],
       }, fetcher);
       if (!response) {
+        await writeDiagnosticEvent(env, { stage: 'telegram_feedback', kind: 'stage_failed', severity: 'warning', code: 'telegram_feedback_edit_failed', jobId: job.id }).catch(() => undefined);
         await clearReservation(env, job.id, reservationToken).catch(() => undefined);
         return;
       }
-      if (!await updateLastStatus(env, job.id, reservationToken, pointer.messageId, status).catch(() => false)) return;
+      if (!await updateLastStatus(env, job.id, reservationToken, pointer.messageId, status).catch(() => false)) {
+        await writeDiagnosticEvent(env, { stage: 'telegram_feedback', kind: 'stage_failed', severity: 'error', code: 'telegram_feedback_state_write_failed', jobId: job.id }).catch(() => undefined);
+        return;
+      }
+      await writeDiagnosticEvent(env, { stage: 'telegram_feedback', kind: 'stage_completed', severity: 'info', code: 'telegram_feedback_edit_completed', jobId: job.id }).catch(() => undefined);
     }
   }
 }

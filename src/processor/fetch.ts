@@ -4,8 +4,9 @@ import { request as httpsRequest } from 'node:https';
 import type { ClientRequest, IncomingMessage, RequestOptions } from 'node:http';
 import { JSDOM } from 'jsdom';
 import type { SourceCapture } from '../shared/contracts.ts';
+import type { ArticleDocument } from '../shared/document.ts';
 import { imageSignature } from '../shared/images.ts';
-import { selectArticleHtml } from './content.ts';
+import { isRelevantArticleImage, selectArticleHtml, sourceForImage } from './content.ts';
 const HTML_LIMIT = 5 * 1024 * 1024;
 const IMAGE_LIMIT = 10 * 1024 * 1024;
 const MEDIA_WIRE_LIMIT = 28 * 1024 * 1024;
@@ -100,18 +101,101 @@ async function safeRequest(url: URL, limit: number, resolver: ResolveHost, trans
   if (!['http:', 'https:'].includes(url.protocol) || url.username || url.password) throw new FetchError('unsafe_url');
   if (signal?.aborted) throw new FetchError('request_aborted');
   const deadlineAt = Date.now() + TIMEOUT;
-  const addresses = await withTimeout(resolver(url.hostname), TIMEOUT, 'request_timeout', signal);
+  let addresses: ResolvedAddress[];
+  try { addresses = await withTimeout(resolver(url.hostname), TIMEOUT, 'request_timeout', signal); }
+  catch (error) { if (error instanceof FetchError) throw error; throw new FetchError('source_unavailable'); }
   if (!addresses.length || addresses.some(({ address }) => !publicAddress(address))) throw new FetchError('unsafe_destination');
   // Pin a vetted address into the socket lookup so validation and connection use one resolution.
   if (Date.now() >= deadlineAt) throw new FetchError('request_timeout');
-  return transport(url, addresses[0], limit, signal, deadlineAt);
+  try { return await transport(url, addresses[0], limit, signal, deadlineAt); }
+  catch (error) { if (error instanceof FetchError) throw error; throw new FetchError('source_unavailable'); }
 }
 
 export async function fetchSource(url: string, options: { resolve?: ResolveHost; request?: RequestBytes; capturedAt?: string; signal?: AbortSignal; includeImages?: boolean } = {}): Promise<SourceCapture> {
   const resolver = options.resolve ?? systemResolve; const transport = options.request ?? nodeRequest;
   let current: URL;
   try { current = new URL(url); } catch { throw new FetchError('invalid_url'); }
-  const submittedUrl = current.href;
+  if (!['http:','https:'].includes(current.protocol) || current.username || current.password) throw new FetchError('unsafe_url');
+  const submittedUrl = url;
+  const xStatus = ['x.com','www.x.com','twitter.com','www.twitter.com'].includes(current.hostname.toLowerCase())
+    ? current.pathname.match(/\/status\/(\d+)/) : null;
+  if (xStatus) {
+    const id = xStatus[1];
+    const token = ((Number(id) / 1e15) * Math.PI).toString(36).replace(/(0+|\.)/g, '');
+    const widgetUrl = new URL('https://cdn.syndication.twimg.com/tweet-result');
+    widgetUrl.searchParams.set('id', id); widgetUrl.searchParams.set('lang', 'en'); widgetUrl.searchParams.set('token', token);
+    try {
+      const result = await safeRequest(widgetUrl, HTML_LIMIT, resolver, transport, options.signal);
+      const responseType = result.headers['content-type']?.split(';')[0]?.trim().toLowerCase() ?? '';
+      if (result.status >= 200 && result.status < 300 && responseType === 'application/json') {
+        const rawHtml = null;
+        const rawBytes = result.bytes;
+        let payload: Record<string, unknown> | null = null;
+        try { const parsed = JSON.parse(new TextDecoder().decode(rawBytes)); if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) payload = parsed as Record<string, unknown>; } catch { /* malformed public embed JSON falls through to ordinary page capture */ }
+        if (payload && String(payload.id_str ?? payload.id ?? '') === id && typeof payload.text === 'string') {
+          const text = payload.text;
+          const range = Array.isArray(payload.display_text_range) && payload.display_text_range.length === 2 ? payload.display_text_range.map(Number) : [0, text.length];
+          const start = Number.isInteger(range[0]) ? Math.max(0, Math.min(text.length, range[0])) : 0;
+          const end = Number.isInteger(range[1]) ? Math.max(start, Math.min(text.length, range[1])) : text.length;
+          const visibleText = text.slice(start, end);
+          const entities = payload.entities && typeof payload.entities === 'object' ? payload.entities as Record<string, unknown> : {};
+          const urls = Array.isArray(entities.urls) ? entities.urls : [];
+          const links = urls.flatMap((entry) => {
+            if (!entry || typeof entry !== 'object') return [];
+            const item = entry as Record<string, unknown>; const indexes = Array.isArray(item.indices) ? item.indices.map(Number) : [];
+            if (indexes.length !== 2 || !indexes.every(Number.isInteger)) return [];
+            const linkStart = indexes[0] - start; const linkEnd = indexes[1] - start;
+            if (linkStart < 0 || linkEnd > visibleText.length || linkEnd <= linkStart) return [];
+            const expanded = typeof item.expanded_url === 'string' ? item.expanded_url : typeof item.url === 'string' ? item.url : null;
+            if (!expanded) return [];
+            try { const target = new URL(expanded); if (!['http:', 'https:'].includes(target.protocol)) return []; return [{ exactText: visibleText.slice(linkStart, linkEnd), url: target.href, start: linkStart, end: linkEnd }]; } catch { return []; }
+          });
+          const details = Array.isArray(payload.mediaDetails) ? payload.mediaDetails : [];
+          const photos = Array.isArray(payload.photos) ? payload.photos : details.filter((item) => !!item && typeof item === 'object' && (item as Record<string, unknown>).type === 'photo');
+          const media: SourceCapture['media'] = []; const blocks: ArticleDocument['blocks'] = [];
+          if (visibleText) blocks.push({ id: 'post-text', type: 'paragraph', text: visibleText, ...(links.length ? { links } : {}) });
+          let incompleteReason: string | undefined; let wireBytes = 0;
+          for (const [index, rawPhoto] of photos.entries()) {
+            if (!rawPhoto || typeof rawPhoto !== 'object') { incompleteReason ??= 'one_or_more_images_unavailable'; continue; }
+            const photo = rawPhoto as Record<string, unknown>;
+            const matchingDetail = (details.find((item) => item && typeof item === 'object' && String((item as Record<string, unknown>).media_url_https ?? '').split('/').at(-1)?.split('.')[0] === String(photo.url ?? '').split('/').at(-1)?.split('.')[0])
+              ?? details.filter((item) => item && typeof item === 'object' && (item as Record<string, unknown>).type === 'photo')[index]) as Record<string, unknown> | undefined;
+            let imageUrl: URL | null = null;
+            try {
+              const candidate = new URL(typeof photo.url === 'string' ? photo.url : String(matchingDetail?.media_url_https ?? ''));
+              if (candidate.hostname === 'pbs.twimg.com' && candidate.protocol === 'https:') { candidate.searchParams.set('name', '4096x4096'); imageUrl = candidate; }
+            } catch { /* unsupported or malformed photo URL */ }
+            const id = `x-image-${index + 1}`;
+            let image: { bytes: Uint8Array; contentType: string } | null = null;
+            if (!imageUrl) incompleteReason ??= 'one_or_more_images_unavailable';
+            if (index >= MAX_IMAGES || media.length >= MAX_IMAGES || wireBytes >= MEDIA_WIRE_LIMIT) incompleteReason ??= 'image_payload_limit_reached';
+            else if (imageUrl && options.includeImages !== false) {
+              try { image = await fetchPublicImage(imageUrl.href, { resolve: resolver, request: transport, signal: options.signal }); }
+              catch (error) { if (error instanceof FetchError && error.code === 'request_aborted') throw error; incompleteReason ??= 'one_or_more_images_unavailable'; }
+            } else if (options.includeImages === false) incompleteReason ??= 'one_or_more_images_unavailable';
+            if (image) {
+              const size = Math.ceil(image.bytes.byteLength / 3) * 4;
+              if (media.length >= MAX_IMAGES || wireBytes + size > MEDIA_WIRE_LIMIT) { incompleteReason ??= 'image_payload_limit_reached'; }
+              else { wireBytes += size; media.push({ id, bytes: image.bytes, contentType: image.contentType, caption: null, alt: typeof matchingDetail?.ext_alt_text === 'string' ? matchingDetail.ext_alt_text : null, sourceUrl: imageUrl!.href }); }
+            }
+            const dimensions = photo.width && photo.height ? { width: Number(photo.width), height: Number(photo.height) } : {};
+            blocks.push({ id, type: 'image', objectKey: media.some((asset) => asset.id === id) ? id : '', alt: typeof matchingDetail?.ext_alt_text === 'string' ? matchingDetail.ext_alt_text : null, caption: null, sourceUrl: imageUrl?.href ?? null, ...dimensions });
+          }
+          if (!visibleText && !photos.length) incompleteReason ??= 'article_body_not_found';
+          const user = payload.user && typeof payload.user === 'object' ? payload.user as Record<string, unknown> : {};
+          const publishedAt = typeof payload.created_at === 'string' && Number.isFinite(Date.parse(payload.created_at)) ? new Date(payload.created_at).toISOString() : null;
+          const handle = typeof user.screen_name === 'string' ? user.screen_name : null;
+          const authorName = typeof user.name === 'string' ? user.name : null;
+          const canonicalUrl = handle ? `https://x.com/${handle}/status/${id}` : `https://x.com/i/status/${id}`;
+          const document: ArticleDocument = { blocks, captureKind: 'fetched_link', completeness: incompleteReason ? 'incomplete' : 'complete', ...(incompleteReason ? { warnings: [incompleteReason] } : {}), sourceMetadata: { title: null, author: authorName && handle ? `${authorName} @${handle}` : authorName ?? (handle ? `@${handle}` : null), siteName: 'X', publishedAt } };
+          return { submittedUrl, finalUrl: canonicalUrl, canonicalUrl, captureUrl: widgetUrl.href, status: 200, contentType: 'application/json', rawBytes, rawHtml, text: null, document, media, capturedAt: options.capturedAt ?? new Date().toISOString(), ...(incompleteReason ? { incompleteReason } : {}) };
+        }
+      }
+    } catch (error) {
+      if (error instanceof FetchError && error.code === 'request_aborted') throw error;
+      // Public syndication access is best-effort; the ordinary public page path below remains available.
+    }
+  }
   for (let redirects = 0; redirects <= REDIRECTS; redirects++) {
     const result = await safeRequest(current, HTML_LIMIT, resolver, transport, options.signal);
     if ([301, 302, 303, 307, 308].includes(result.status)) {
@@ -138,14 +222,13 @@ export async function fetchSource(url: string, options: { resolve?: ResolveHost;
       if (selectedHtml) {
         const articleDom = new JSDOM(selectedHtml, { url: current.href, runScripts: 'outside-only' });
         try {
-          const images = [...articleDom.window.document.querySelectorAll('img')];
+          const images = [...articleDom.window.document.querySelectorAll('img')].filter(isRelevantArticleImage);
           articleImageCount = options.includeImages === false ? 0 : images.length;
           for (const [index, image] of images.entries()) {
             if (options.includeImages === false) continue;
             if (media.length >= MAX_IMAGES) { imageLimitReached = true; break; }
-            const source = image.getAttribute('src'); if (!source) continue;
-            let imageUrl: URL; try { imageUrl = new URL(source, current); } catch { continue; }
-            if (!['http:', 'https:'].includes(imageUrl.protocol)) continue;
+            const source = sourceForImage(image, current.href); if (!source) continue;
+            let imageUrl: URL; try { imageUrl = new URL(source); } catch { continue; }
             const figure = image.closest('figure'); const caption = figure?.querySelector('figcaption')?.textContent ?? null;
             try {
               const result = await fetchPublicImage(imageUrl.href, { resolve: resolver, request: transport, signal: options.signal });

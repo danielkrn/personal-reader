@@ -2,6 +2,7 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import type { ArticleDetail, ArticlePreferencesPatch, ArticleSummary, CaptureStatus, Category, ReadingPosition } from '../shared/contracts';
 import Articles from './Articles';
 import Reader from './Reader';
+import TechnicalDetails from './TechnicalDetails';
 
 export default function App() {
   const [articles, setArticles] = useState<ArticleSummary[]>([]);
@@ -13,6 +14,8 @@ export default function App() {
   const [query, setQuery] = useState('');
   const [captureStatuses, setCaptureStatuses] = useState<CaptureStatus[]>([]);
   const [pendingPosition, setPendingPosition] = useState<{ id: string; position: ReadingPosition; generation: number } | null>(null);
+  const [technicalDetailsOpen, setTechnicalDetailsOpen] = useState(false);
+  const technicalDetailsReturnFocus = useRef<HTMLElement | null>(null);
   const navigationGeneration = useRef(0);
   const listGeneration = useRef(0);
   const positionGeneration = useRef(new Map<string, number>());
@@ -100,6 +103,18 @@ export default function App() {
       setError('Reading position could not be saved. Try again.');
     }
   };
+  const openTechnicalDetails = () => {
+    technicalDetailsReturnFocus.current = document.activeElement instanceof HTMLElement ? document.activeElement : null;
+    setTechnicalDetailsOpen(true);
+  };
+  const closeTechnicalDetails = () => {
+    setTechnicalDetailsOpen(false);
+    window.requestAnimationFrame(() => {
+      const target = technicalDetailsReturnFocus.current;
+      if (target?.isConnected) target.focus();
+      else document.querySelector<HTMLElement>('.reader-toolbar .back, .library-header .technical-details-trigger')?.focus();
+    });
+  };
   const createCategory = async (name: string) => {
     const response = await fetch('/api/categories', { method: 'POST', credentials: 'same-origin', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ name }) });
     if (!response.ok) throw new Error('Category could not be saved.');
@@ -112,7 +127,10 @@ export default function App() {
   };
   if (error && articles.length === 0 && !loading) return <main className="gate-state"><div className="brand"><span aria-hidden="true">◒</span> Personal Reader</div><h1>Private reading, kept close.</h1><p>{error}</p><button className="button" onClick={() => void refresh()}>Try again</button></main>;
   return <div className="app-shell">
-    {active ? <Reader article={active} categories={categories} onBack={() => { navigationGeneration.current++; setActive(null); void refresh(); }} onSave={save} onPositionSaveFailure={positionSaveFailed} onCreateCategory={createCategory} onRequestFactCheck={requestFactCheck} /> : <Articles articles={articles} captureStatuses={captureStatuses} categories={categories} loading={loading} includeArchived={includeArchived} query={query} onArchivedChange={setIncludeArchived} onOpen={open} onBookmark={(article) => void save(article.id, { bookmarked: !article.bookmarked }).catch(() => setError('Bookmark could not be saved.'))} onSearch={setQuery} onSave={save} onMove={move} onCreateCategory={createCategory} />}
-    {(error||pendingPosition) && <div className="inline-error" role="alert"><span>{pendingPosition?'Reading position could not be saved.':error}</span>{pendingPosition&&<button className="text-button" onClick={()=>void retryPosition()}>Retry reading position</button>}</div>}
+    <div aria-hidden={technicalDetailsOpen || undefined} inert={technicalDetailsOpen}>
+      {active ? <Reader article={active} categories={categories} onBack={() => { navigationGeneration.current++; setActive(null); void refresh(); }} onSave={save} onPositionSaveFailure={positionSaveFailed} onCreateCategory={createCategory} onRequestFactCheck={requestFactCheck} onTechnicalDetails={openTechnicalDetails} /> : <Articles articles={articles} captureStatuses={captureStatuses} categories={categories} loading={loading} includeArchived={includeArchived} query={query} onArchivedChange={setIncludeArchived} onOpen={open} onBookmark={(article) => void save(article.id, { bookmarked: !article.bookmarked }).catch(() => setError('Bookmark could not be saved.'))} onSearch={setQuery} onSave={save} onMove={move} onCreateCategory={createCategory} onTechnicalDetails={openTechnicalDetails} />}
+      {(error||pendingPosition) && <div className="inline-error" role="alert"><span>{pendingPosition?'Reading position could not be saved.':error}</span>{pendingPosition&&<button className="text-button" onClick={()=>void retryPosition()}>Retry reading position</button>}</div>}
+    </div>
+    {technicalDetailsOpen && <TechnicalDetails activeArticleId={active?.id ?? null} onBack={closeTechnicalDetails} />}
   </div>;
 }

@@ -1,7 +1,7 @@
 import { createRequire } from 'node:module';
 import { JSDOM } from 'jsdom';
 import type { ArticleBlock, ArticleDocument, ArticleLink, SourceCapture } from '../shared/contracts.ts';
-import { selectArticleHtml } from './content.ts';
+import { isRelevantArticleImage, isXSourceUrl, selectArticleHtml, sourceForImage } from './content.ts';
 
 type ReadabilityResult = { title?: string; byline?: string | null; siteName?: string | null; publishedTime?: string | null; content?: string } | null;
 type ReadabilityClass = new (doc: Document, options?: Record<string, unknown>) => { parse(): ReadabilityResult };
@@ -15,7 +15,7 @@ function safeLink(anchor: Element, baseUrl: string): ArticleLink | null {
   catch { return null; }
 }
 
-function rangedText(element: Element, baseUrl: string): { text: string; links: ArticleLink[] } {
+function rangedTextNodes(nodes: Node[], baseUrl: string): { text: string; links: ArticleLink[] } {
   let text = ''; const links: ArticleLink[] = [];
   const visit = (node: Node) => {
     if (node.nodeType === 3) { text += node.nodeValue ?? ''; return; }
@@ -27,16 +27,19 @@ function rangedText(element: Element, baseUrl: string): { text: string; links: A
       if (link && text.length > start) links.push({ ...link, start, end: text.length });
     }
   };
-  visit(element);
+  nodes.forEach(visit);
   return { text, links };
 }
+function rangedText(element: Element, baseUrl: string): { text: string; links: ArticleLink[] } { return rangedTextNodes([element], baseUrl); }
 
 function trimRanges(value: { text: string; links: ArticleLink[] }): { text: string; links: ArticleLink[] } {
   const start = value.text.length - value.text.trimStart().length;
   const end = start + value.text.trim().length;
   return { text: value.text.slice(start, end), links: value.links.flatMap((link) => {
-    if (link.start === undefined || link.end === undefined || link.start < start || link.end > end) return [];
-    return [{ ...link, start: link.start - start, end: link.end - start }];
+    if (link.start === undefined || link.end === undefined) return [];
+    const clippedStart = Math.max(start, link.start); const clippedEnd = Math.min(end, link.end);
+    if (clippedEnd <= clippedStart) return [];
+    return [{ ...link, exactText: value.text.slice(clippedStart, clippedEnd), start: clippedStart - start, end: clippedEnd - start }];
   }) };
 }
 
@@ -57,6 +60,11 @@ function telegramTextBlocks(capture: SourceCapture): ArticleBlock[] {
 }
 
 export function extractDocument(capture: SourceCapture): ArticleDocument {
+  if (capture.document) {
+    const document = { ...capture.document, blocks: [...capture.document.blocks] };
+    if (capture.incompleteReason) { document.completeness = 'incomplete'; document.warnings = [...new Set([...(document.warnings ?? []), capture.incompleteReason])]; }
+    return document;
+  }
   if (capture.text !== null) {
     const blocks = telegramTextBlocks(capture);
     for (const media of capture.media) blocks.push({ id: media.id, type: 'image', objectKey: media.bytes.byteLength ? media.id : '', alt: media.alt, caption: media.caption, sourceUrl: media.sourceUrl });
@@ -67,26 +75,36 @@ export function extractDocument(capture: SourceCapture): ArticleDocument {
   const dom = new JSDOM(capture.rawHtml, { url, runScripts: 'outside-only' });
   try {
     const doc = dom.window.document;
-    const semanticSource = doc.querySelector('article, main');
+    const semanticSource = doc.querySelector('article, main, [role="main"]');
     const originalTitle = semanticSource?.querySelector('h1')?.textContent?.trim() || doc.querySelector('h1')?.textContent?.trim() || doc.title || '';
     const linkedIn = /linkedin\.com/i.test(url) && /sign in|join linkedin|log in to linkedin/i.test(doc.body.textContent ?? '');
     if (linkedIn) return { blocks: [], completeness: 'incomplete', warnings: ['source_blocked'] };
     const semanticHtml = selectArticleHtml(capture.rawHtml, url);
+    if (isXSourceUrl(url) && !semanticHtml) {
+      const shell = /sign in|log in|sign up|cookies? settings|accept all cookies|create an account/i.test(doc.body.textContent ?? '');
+      return { blocks: [], completeness: 'incomplete', warnings: [shell ? 'source_blocked' : 'article_body_not_found'] };
+    }
     const parsed = new Readability(doc, { keepClasses: true, charThreshold: 1 }).parse();
-    if (!parsed?.content) return { blocks: [], completeness: 'incomplete', warnings: ['article_body_not_found'] };
-    const articleDom = new JSDOM(semanticHtml ?? parsed.content, { url, runScripts: 'outside-only' });
+    if (!semanticHtml && !parsed?.content && capture.media.length) {
+      const title = doc.querySelector('article h1, main h1, [role="main"] h1, h1')?.textContent?.trim() || doc.title || '';
+      const blocks: ArticleBlock[] = title ? [{ id: 'title', type: 'heading', level: 2, text: title }] : [];
+      for (const media of capture.media) blocks.push({ id: media.id, type: 'image', objectKey: media.bytes.byteLength ? media.id : '', alt: media.alt, caption: media.caption, sourceUrl: media.sourceUrl });
+      return { blocks, completeness: capture.incompleteReason || capture.media.some(media => !media.bytes.byteLength) ? 'incomplete' : 'complete', ...((capture.incompleteReason || capture.media.some(media => !media.bytes.byteLength)) ? { warnings: [capture.incompleteReason ?? 'one_or_more_images_unavailable'] } : {}), sourceMetadata: { title: title || null, author: null, siteName: null, publishedAt: null } };
+    }
+    if (!semanticHtml && !parsed?.content) return { blocks: [], completeness: 'incomplete', warnings: ['article_body_not_found'] };
+    const articleDom = new JSDOM(semanticHtml ?? parsed!.content!, { url, runScripts: 'outside-only' });
     try {
       const article = semanticHtml ? (articleDom.window.document.body.firstElementChild ?? articleDom.window.document.body) : articleDom.window.document.body;
       const blocks: ArticleBlock[] = []; let sequence = 0;
-      const title = originalTitle || parsed.title?.trim() || '';
+      const title = originalTitle || parsed?.title?.trim() || '';
       if (title) {
         const titleNode = article.querySelector('h1');
         const titleLinks = titleNode ? trimRanges(rangedText(titleNode, url)).links : [];
         blocks.push({ id: 'title', type: 'heading', level: 2, text: title, ...(titleLinks.length ? { links: titleLinks } : {}) });
       }
       const pushImage = (image: Element, caption: string | null) => {
-        let sourceUrl: string | null = null;
-        try { const resolved = new URL(image.getAttribute('src') ?? '', url); if (['http:', 'https:'].includes(resolved.protocol)) sourceUrl = resolved.href; } catch { /* missing or non-HTTP image source */ }
+        if (!isRelevantArticleImage(image)) return;
+        const sourceUrl = sourceForImage(image, url);
         const associated = capture.media.find((media) => media.sourceUrl === sourceUrl);
         const dimension = (name: 'width'|'height') => { const value = Number(image.getAttribute(name)); return Number.isInteger(value) && value > 0 && value <= 10000 ? value : null; };
         blocks.push({ id: `image-${++sequence}`, type: 'image', objectKey: associated?.id ?? '', alt: image.getAttribute('alt'), caption: caption ?? associated?.caption ?? null, sourceUrl, width: dimension('width'), height: dimension('height') });
@@ -112,16 +130,74 @@ export function extractDocument(capture: SourceCapture): ArticleDocument {
       };
       const emitFigure = (figure: Element) => {
         const caption = figure.querySelector('figcaption')?.textContent ?? null;
-        const images = Array.from(figure.querySelectorAll('img'));
-        for (const image of images) pushImage(image, caption);
+        let inline: Node[] = [];
+        const flush = () => { if (inline.length) pushInline(inline, 'paragraph'); inline = []; };
+        const appendInline = (node: Node, anchors: Element[]) => {
+          let wrapped = node.cloneNode(true);
+          for (const anchor of [...anchors].reverse()) { const clone = anchor.cloneNode(false) as Element; clone.append(wrapped); wrapped = clone; }
+          inline.push(wrapped);
+        };
+        const visit = (node: Node, anchors: Element[] = []) => {
+          if (node.nodeType === 3) { appendInline(node, anchors); return; }
+          if (node.nodeType !== 1) return;
+          const element = node as Element; const tag = element.tagName.toLowerCase();
+          if (tag === 'figcaption') return;
+          if (tag === 'img') { flush(); pushImage(element, caption); return; }
+          if (element.querySelector('img')) element.childNodes.forEach((child) => visit(child, tag === 'a' ? [...anchors, element] : anchors));
+          else appendInline(node, anchors);
+        };
+        figure.childNodes.forEach((node) => visit(node)); flush();
       };
       const emitList = (list: Element) => {
-        const items: string[] = []; const links: ArticleLink[] = [];
-        for (const [itemIndex, item] of Array.from(list.querySelectorAll(':scope > li')).entries()) {
-          const ranged = rangedText(item, url); items.push(ranged.text);
-          for (const link of ranged.links) links.push({ ...link, itemIndex });
+        const ordered = list.tagName.toLowerCase() === 'ol';
+        const validOrdinal = (raw: string | null) => {
+          if (raw === null || !/^[+-]?\d+$/.test(raw.trim())) return undefined;
+          const value = Number(raw); return Number.isSafeInteger(value) && value >= -1_000_000 && value <= 1_000_000 ? value : undefined;
+        };
+        let nextOrdinal = ordered ? validOrdinal(list.getAttribute('start')) ?? 1 : 1;
+        let items: string[] = []; let links: ArticleLink[] = []; let itemValues: (number|null)[] = []; let listStart: number | undefined;
+        const flushList = () => {
+          if (items.length) blocks.push({ id: `list-${++sequence}`, type: 'list', ordered, items, ...(ordered && listStart !== undefined ? { start: listStart } : {}), ...(itemValues.some(value => value !== null) ? { itemValues } : {}), ...(links.length ? { links } : {}) });
+          items = []; links = []; itemValues = []; listStart = undefined;
+        };
+        for (const item of Array.from(list.querySelectorAll(':scope > li'))) {
+          const explicitOrdinal = ordered ? validOrdinal(item.getAttribute('value')) : undefined;
+          const itemOrdinal = ordered ? explicitOrdinal ?? nextOrdinal : undefined;
+          if (ordered) nextOrdinal = (itemOrdinal ?? 0) + 1;
+          if (!item.querySelector('img')) {
+            const ranged = trimRanges(rangedText(item, url));
+            if (!ranged.text) continue;
+            if (listStart === undefined) listStart = itemOrdinal;
+            const itemIndex = items.length; items.push(ranged.text);
+            itemValues.push(explicitOrdinal ?? null);
+            links.push(...ranged.links.map(link => ({ ...link, itemIndex })));
+            continue;
+          }
+          flushList();
+          let inline: Node[] = [];
+          let continuation = false;
+          const appendInline = (node: Node, anchors: Element[]) => {
+            let wrapped = node.cloneNode(true);
+            for (const anchor of [...anchors].reverse()) { const clone = anchor.cloneNode(false) as Element; clone.append(wrapped); wrapped = clone; }
+            inline.push(wrapped);
+          };
+          const flush = () => {
+            if (!inline.length) return;
+            const ranged = trimRanges(rangedTextNodes(inline, url)); inline = [];
+            if (ranged.text) blocks.push({ id: `list-${++sequence}`, type: 'list', ordered, items: [ranged.text], ...(ordered && itemOrdinal !== undefined ? { start: itemOrdinal } : {}), ...(explicitOrdinal !== undefined ? { itemValues: [explicitOrdinal] } : {}), ...(continuation ? { continuation: true } : {}), ...(ranged.links.length ? { links: ranged.links.map(link => ({ ...link, itemIndex: 0 })) } : {}) });
+            if (ranged.text) continuation = true;
+          };
+          const visit = (node: Node, anchors: Element[] = []) => {
+            if (node.nodeType === 3) { appendInline(node, anchors); return; }
+            if (node.nodeType !== 1) return;
+            const element = node as Element; const tag = element.tagName.toLowerCase();
+            if (tag === 'img') { flush(); pushImage(element, element.closest('figure')?.querySelector('figcaption')?.textContent ?? null); return; }
+            if (element.querySelector('img')) element.childNodes.forEach((child) => visit(child, tag === 'a' ? [...anchors, element] : anchors));
+            else appendInline(node, anchors);
+          };
+          item.childNodes.forEach((node) => visit(node)); flush();
         }
-        if (items.length) blocks.push({ id: `list-${++sequence}`, type: list.tagName.toLowerCase() === 'ol' ? 'list' : 'list', ordered: list.tagName.toLowerCase() === 'ol', items, ...(links.length ? { links } : {}) });
+        flushList();
       };
       const isBlock = (element: Element) => /^(h[1-6]|p|blockquote|pre|ul|ol|figure|table|div|section|article|main|header|aside|footer)$/.test(element.tagName.toLowerCase());
       const emitElement = (element: Element): void => {
@@ -153,8 +229,9 @@ export function extractDocument(capture: SourceCapture): ArticleDocument {
       };
       emitSequence(article);
       const hasBody = blocks.some((block) => block.type === 'paragraph' || block.type === 'quote' || block.type === 'code' || block.type === 'list');
-      if (!hasBody) return { blocks: [], completeness: 'incomplete', warnings: ['article_body_not_found'] };
-      return { blocks, completeness: capture.incompleteReason ? 'incomplete' : 'complete', ...(capture.incompleteReason ? { warnings: [capture.incompleteReason] } : {}), sourceMetadata: { title: title || null, author: parsed.byline ?? null, siteName: parsed.siteName ?? null, publishedAt: parsed.publishedTime ?? null } };
+      const hasImages = blocks.some((block) => block.type === 'image');
+      if (!hasBody && !hasImages) return { blocks: [], completeness: 'incomplete', warnings: ['article_body_not_found'] };
+      return { blocks, completeness: capture.incompleteReason ? 'incomplete' : 'complete', ...(capture.incompleteReason ? { warnings: [capture.incompleteReason] } : {}), sourceMetadata: { title: title || null, author: parsed?.byline ?? null, siteName: parsed?.siteName ?? null, publishedAt: parsed?.publishedTime ?? null } };
     } finally { articleDom.window.close(); }
   } finally { dom.window.close(); }
 }

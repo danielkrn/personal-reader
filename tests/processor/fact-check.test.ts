@@ -7,14 +7,14 @@ import { runFactCheck } from '../../src/processor/fact-check.ts';
 const input = { articleId:'a1', revisionId:'v1', inputHash:'source-hash', metadata:{publishedAt:'2020-01-01'}, document:{blocks:[{id:'p1',type:'paragraph' as const,text:'As of 2020, the city had 5 bridges, the author says.'}]}};
 const lease:JobLease={id:'j1',captureId:null,articleId:'a1',revisionId:'v1',inputHash:'source-hash',stage:'fact_check',attempt:1,leaseToken:'x'.repeat(24),leaseExpiresAt:new Date(Date.now()+600000).toISOString(),policySnapshot:{version:'reader-fact-check-v1',promptVersion:'fact-check-v1',promptHash:FACT_CHECK_PROMPT_HASH,categories:[],preferences:[],model:'fixture-model'}};
 const candidate={blockId:'p1',quote:'As of 2020, the city had 5 bridges, the author says.',label:'contradicted',explanation:'A dated public record lists four bridges for 2020.',evidence:[{url:'https://public.example/report',quote:'The 2020 register records four bridges.'}]};
-function modelFetch(claims:unknown[], receipts:[string,string][]=[['https://public.example/report','Public report']]) {
+function modelFetch(claims:unknown[], receipts:[string,string][]=[['https://public.example/report','Public report']], usage?:unknown) {
   return vi.fn(async (_url:string|URL|Request,init?:RequestInit)=>{
     const body=JSON.parse(String(init?.body));
     expect(body).toMatchObject({model:'fixture-model',store:false,tool_choice:'required',tools:[{type:'web_search',search_context_size:'medium',external_web_access:true}],max_tool_calls:8});
     expect(body.input).toContain('As of 2020'); expect(body.input).not.toContain('other article');
     expect(body).not.toHaveProperty('previous_response_id'); expect(body).not.toHaveProperty('conversation');
     const sources=receipts.map(([url,title])=>({url,title}));
-    return Response.json({status:'completed',output:[{type:'web_search_call',status:'completed',action:{sources}},{type:'message',content:[{type:'output_text',text:JSON.stringify({claims})}]}]});
+    return Response.json({status:'completed',...(usage?{usage}:{}),output:[{type:'web_search_call',status:'completed',action:{sources}},{type:'message',content:[{type:'output_text',text:JSON.stringify({claims})}]}]});
   });
 }
 const sourcePage:SourceCapture={submittedUrl:'https://public.example/report',finalUrl:'https://public.example/report',status:200,contentType:'text/html',rawBytes:null,rawHtml:'<html><head><title>Public report</title></head><body><article><h1>Public report</h1><p>The 2020 register records four bridges.</p><img src="https://public.example/chart.png"></article></body></html>',text:null,media:[],capturedAt:'2026-11-30T00:00:00.000Z'};
@@ -27,6 +27,17 @@ describe('restricted factual assessments',()=>{
     expect(result.claims[0]).toMatchObject({blockId:'p1',quote:candidate.quote,label:'contradicted',checkedAt:'2026-11-30T12:00:00.000Z'});
     expect(result.claims[0].evidence[0]).toMatchObject({requestedUrl:'https://public.example/report',finalUrl:'https://public.example/report',retrievalStatus:'matched'});
     expect(result.provenance).toMatchObject({backend:'responses_web_search',store:false,promptHash:FACT_CHECK_PROMPT_HASH});
+  });
+
+  it('records nested cached input usage exactly and leaves absent cache usage unknown',async()=>{
+    const onUsage=vi.fn();
+    await runFactCheck(input,lease,{apiKey:'fixture-key',model:'fixture-model',fetcher:modelFetch([candidate],[['https://public.example/report','Public report']],
+      {input_tokens:100,output_tokens:20,input_tokens_details:{cached_tokens:30}}) as unknown as typeof fetch,fetchPage:async()=>sourcePage,onUsage});
+    expect(onUsage).toHaveBeenCalledOnce();expect(onUsage).toHaveBeenCalledWith({inputTokens:100,outputTokens:20,cachedInputTokens:30,status:'reported'});
+    const partial=vi.fn();
+    await runFactCheck(input,lease,{apiKey:'fixture-key',model:'fixture-model',fetcher:modelFetch([candidate],[['https://public.example/report','Public report']],
+      {input_tokens:100,output_tokens:20}) as unknown as typeof fetch,fetchPage:async()=>sourcePage,onUsage:partial});
+    expect(partial).toHaveBeenCalledWith({inputTokens:100,outputTokens:20,status:'partial'});
   });
 
   it('does not mark opinions as lies and downgrades an unavailable source excerpt to unverified',async()=>{

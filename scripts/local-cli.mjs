@@ -179,7 +179,8 @@ async function main() {
     if (telegramConfig) {
       telegram.child = spawn(process.execPath, [resolve(root, 'scripts/local-telegram.mjs')], {
         cwd: root,
-        env: safeEnv({ READER_TELEGRAM_WEBHOOK_SECRET: secrets.telegramWebhookSecret }),
+        env: safeEnv({ READER_TELEGRAM_WEBHOOK_SECRET: secrets.telegramWebhookSecret, READER_PROCESSOR_URL: workerUrl,
+          READER_PROCESSOR_TOKEN: secrets.processorToken, READER_DIAGNOSTICS_DIRECTORY: resolve(dataDir, 'diagnostics') }),
         stdio: 'inherit',
       });
       telegram.child.once('exit', (code) => { if (code && code !== 0) console.error('Local Telegram bridge stopped; the Reader and synthetic local captures remain available.'); });
