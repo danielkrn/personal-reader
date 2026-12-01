@@ -1,5 +1,9 @@
 # Personal Reader operator handoff
 
+## README motivation · 1 December 2026
+
+Updated the opening to explain the original problem: interesting saves from websites, LinkedIn and Telegram were rarely revisited. It now describes the goal of a private, searchable phone library with reversible clutter hiding that preserves exact source wording, useful images, links and storytelling. `git diff --check` passed; no tests were run for this prose-only change. The remainder of the README is unchanged.
+
 ## Documentation and privacy cleanup · 1 December 2026
 
 Rewrote the README for a new operator: it describes the saved-links problem, Telegram-to-reader workflow, local and hosted deployment, current OpenAI/Codex cleanup path, optional API features, and setup prerequisites. Replaced personal bot/repository references and public article identities in docs and test fixtures with generic examples, and added ignore rules for local credential/database artifacts. No application behavior changed. Focused validation passed: 4 files / 62 tests, production build, diff checks, wireframe JSDOM controls and rendered SVG inspection. The privacy audit covered tracked files, 13 remote commits and 353 original-history blobs; it found no live credentials. Historical personal references remain in unchanged Git history.
