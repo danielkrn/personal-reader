@@ -10,6 +10,44 @@ export function isXSourceUrl(value: string): boolean {
   catch { return false; }
 }
 
+export function isLinkedInSourceUrl(value: string): boolean {
+  try { const host = new URL(value).hostname.toLowerCase(); return ['linkedin.com', 'www.linkedin.com', 'm.linkedin.com'].includes(host); }
+  catch { return false; }
+}
+
+function linkedInPostHtml(document: Document, url: string): string | null {
+  let postId: string | null = null;
+  try { postId = new URL(url).pathname.match(/-(\d{10,})(?:-[A-Za-z0-9]+)?\/?$/)?.[1] ?? null; } catch { /* malformed URL */ }
+  const cards = [...document.querySelectorAll('article[data-attributed-urn], article[data-activity-urn], article.main-feed-activity-card')];
+  const matches = (card: Element) => {
+    if (postId) {
+      const urns = ['data-attributed-urn', 'data-activity-urn'].map((name) => card.getAttribute(name) ?? '').join(' ');
+      if (new RegExp(`urn:li:(?:activity|share):${postId}(?:$|\\s)`).test(urns)) return true;
+      return [...card.querySelectorAll('a[href]')].some((anchor) => {
+        try {
+          const target = new URL(anchor.getAttribute('href') ?? '', url);
+          if (!['linkedin.com', 'www.linkedin.com', 'm.linkedin.com'].includes(target.hostname.toLowerCase())) return false;
+          return target.pathname.match(/(?:^|[-:])(\d{10,})(?:-[A-Za-z0-9]+)?\/?$/)?.[1] === postId;
+        } catch { return false; }
+      });
+    }
+    return cards.length === 1;
+  };
+  const card = cards.find(matches);
+  if (!card) return null;
+  const commentary = [...card.querySelectorAll('[data-test-id="main-feed-activity-card__commentary"], .attributed-text-segment-list__content')]
+    .find((element) => !element.closest('.comment')) ?? null;
+  const media = [...card.querySelectorAll('[data-test-id="feed-images-content"], .feed-images-content')]
+    .filter((element) => !element.closest('.comment'));
+  if (!commentary && !media.length) return null;
+  const content = [ ...(commentary ? [commentary] : []), ...media ]
+    .sort((a, b) => a.compareDocumentPosition(b) & 2 ? 1 : -1);
+  const wrapper = document.createElement('article');
+  for (const element of content) wrapper.append(element.cloneNode(true));
+  wrapper.querySelectorAll(removedContent).forEach((node) => node.remove());
+  return wrapper.outerHTML;
+}
+
 function xPostRoot(document: Document, url: string): Element | null {
   let id: string | null = null; try { id = new URL(url).pathname.match(/\/status\/(\d+)/)?.[1] ?? null; } catch { /* malformed URL */ }
   const articles = [...document.querySelectorAll('article[data-testid="tweet"], article')].filter((article) => article.querySelector('[data-testid="tweetText"]'));
@@ -44,7 +82,7 @@ export function sourceForImage(image: Element, baseUrl: string): string | null {
     }).filter((candidate) => candidate.rawUrl);
     return candidates.sort((a, b) => b.width - a.width)[0]?.rawUrl ?? null;
   };
-  const candidates = [image.getAttribute('data-src'), image.getAttribute('data-lazy-src'), image.getAttribute('data-original'),
+  const candidates = [image.getAttribute('data-src'), image.getAttribute('data-lazy-src'), image.getAttribute('data-delayed-url'), image.getAttribute('data-original'),
     srcset(image.getAttribute('srcset')), srcset(image.parentElement?.querySelector('source[srcset]')?.getAttribute('srcset') ?? null), image.getAttribute('src')];
   for (const raw of candidates) {
     if (!raw) continue;
@@ -83,6 +121,7 @@ export function isRelevantArticleImage(image: Element): boolean {
 export function selectArticleHtml(rawHtml: string, url: string): string | null {
   const dom = new JSDOM(rawHtml, { url, runScripts: 'outside-only' });
   try {
+    if (isLinkedInSourceUrl(url)) return linkedInPostHtml(dom.window.document, url);
     const source = isXSourceUrl(url) ? xPostRoot(dom.window.document, url) : dom.window.document.querySelector('article, main, [role="main"]');
     if (isXSourceUrl(url) && !source) return null;
     if (source) {

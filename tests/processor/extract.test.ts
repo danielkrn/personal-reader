@@ -199,6 +199,36 @@ describe('verbatim source extraction', () => {
     expect(extractDocument(capture({ submittedUrl: url, finalUrl: url, rawHtml: post })).blocks.some(block => block.type === 'paragraph' && block.text === 'Sign in to get more details about this topic.')).toBe(true);
   });
 
+  it('extracts only the identity-matched public LinkedIn post, its links, and delayed authored media despite page login chrome', async () => {
+    const url = 'https://www.linkedin.com/posts/example_a-useful-post-7528526934775984128-AB12/';
+    const html = `<html><head><title>Page title</title><script type="application/ld+json">${JSON.stringify({ '@type': 'DiscussionForumPosting', headline: 'Useful source headline', articleBody: 'The exact public post wording. See the guide, then continue.', author: { '@type': 'Person', name: 'Post author' }, datePublished: '2026-05-01T10:00:00Z' })}</script></head><body><nav><a>Sign in</a><button>Join now</button></nav><main><h1>Outside section chrome</h1><article class="main-feed-activity-card" data-activity-urn="urn:li:activity:9999999999999999999" data-attributed-urn="urn:li:share:7528526934775984128"><header><img data-delayed-url="/profile.png" alt="View profile for Author"><a>Author name</a></header><p data-test-id="main-feed-activity-card__commentary">The exact public post wording. See <a href="https://example.test/guide">the guide</a>, then continue.</p><ul data-test-id="feed-images-content"><li><img data-delayed-url="https://media.licdn.com/dms/image/example.png" alt="An authored diagram"></li></ul><div class="main-feed-activity-card__social-actions"><img data-delayed-url="https://static.licdn.com/icon.png" width="16" height="16" alt=""></div><section class="comment"><p>Unrelated comment text</p><img data-delayed-url="https://media.licdn.com/comment-avatar.png" alt="Commenter"></section><p>To view or add a comment, sign in.</p></article><article data-attributed-urn="urn:li:share:1111111111111111111"><p data-test-id="main-feed-activity-card__commentary">A different post.</p></article></main></body></html>`;
+    const png = Uint8Array.from([0x89,0x50,0x4e,0x47,0x0d,0x0a,0x1a,0x0a]); const requested: string[] = [];
+    const source = await fetchSource(url, { resolve: async () => [{ address: '93.184.216.34', family: 4 }], request: async (target) => {
+      if (target.href === url) return { status: 200, headers: { 'content-type': 'text/html' }, bytes: new TextEncoder().encode(html) };
+      requested.push(target.href); return { status: 200, headers: { 'content-type': 'image/png' }, bytes: png };
+    } });
+    const doc = extractDocument(source);
+    expect(requested).toEqual(['https://media.licdn.com/dms/image/example.png']);
+    expect(doc.completeness).toBe('complete');
+    expect(doc.blocks).toMatchObject([
+      { type: 'heading', text: 'Useful source headline' },
+      { type: 'paragraph', text: 'The exact public post wording. See the guide, then continue.', links: [{ exactText: 'the guide', url: 'https://example.test/guide' }] },
+      { type: 'image', sourceUrl: 'https://media.licdn.com/dms/image/example.png', alt: 'An authored diagram', objectKey: 'image-1' },
+    ]);
+    expect(doc.sourceMetadata).toMatchObject({ title: 'Useful source headline', author: 'Post author', siteName: 'LinkedIn', publishedAt: '2026-05-01T10:00:00.000Z' });
+    expect(JSON.stringify(doc)).not.toMatch(/Sign in|Join now|Unrelated comment|different post|Author name|Outside section chrome/);
+  });
+
+  it('keeps LinkedIn login-only shells incomplete without extracting their chrome', () => {
+    const shell = '<html><body><nav>Sign in Join LinkedIn</nav><main><h1>Join LinkedIn</h1><p>Sign in to see more posts.</p></main></body></html>';
+    expect(extractDocument(capture({ submittedUrl: 'https://www.linkedin.com/posts/example_a-post-1234567890123456789-AB12/', finalUrl: 'https://www.linkedin.com/posts/example_a-post-1234567890123456789-AB12/', rawHtml: shell }))).toMatchObject({ blocks: [], completeness: 'incomplete', warnings: ['source_blocked'] });
+  });
+
+  it('does not apply the LinkedIn shell guard to an unrelated host whose path contains its name', () => {
+    const url = 'https://example.test/linkedin.com-guide';
+    expect(extractDocument(capture({ submittedUrl: url, finalUrl: url, rawHtml: '<article><p>Ordinary article body.</p></article>' })).blocks).toMatchObject([{ type: 'paragraph', text: 'Ordinary article body.' }]);
+  });
+
   it('retains useful article-local header, aside, and footer text and onward links while excluding scripts and styles', () => {
     const html = `<!doctype html><article><h1>Prototype notes</h1><header><p>I nearly gave up after the third failed prototype.</p><a href="/notes">Lab notes and data</a></header><p>The final version worked.</p><aside><p>For more detail, read <a href="/part-two">part two</a>.</p></aside><footer><p>Field notes from the workshop.</p></footer><script>tracking payload</script><style>.tracking { display:none }</style></article>`;
     const doc = extractDocument(capture({ rawHtml: html }));

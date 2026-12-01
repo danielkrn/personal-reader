@@ -116,10 +116,14 @@ export async function publishSource(env: Env, jobId: string, payload: Payload, n
   if (lease.status !== 'processing' || lease.leaseToken !== payload.leaseToken || !lease.leaseExpiresAt || lease.leaseExpiresAt <= leaseTime) return 'stale';
   if (document.captureKind === 'fetched_link' && lease.submittedUrl) {
     const prior = await env.DB.prepare(`SELECT a.id AS articleId, a.current_version_id AS currentVersionId, a.reading_position_json AS readingPosition,
-      current.document_json AS currentDocument FROM article_versions v
-      JOIN articles a ON a.id = v.article_id JOIN article_versions current ON current.id = a.current_version_id
-      WHERE v.original_url = ? AND json_extract(current.document_json, '$.captureKind') = 'fetched_link'
-      ORDER BY v.revision DESC LIMIT 1`).bind(lease.submittedUrl).first<{ articleId: string; currentVersionId: string; readingPosition: string | null; currentDocument: string }>();
+      current.document_json AS currentDocument, json_extract(current.document_json, '$.captureKind') AS captureKind
+      FROM articles a JOIN article_versions current ON current.id = a.current_version_id AND current.article_id = a.id
+      WHERE current.original_url = ? AND (
+        json_extract(current.document_json, '$.captureKind') = 'fetched_link' OR
+        (json_extract(current.document_json, '$.captureKind') = 'blocked_link' AND json_array_length(current.document_json, '$.blocks') = 0)
+      )
+      ORDER BY CASE json_extract(current.document_json, '$.captureKind') WHEN 'fetched_link' THEN 0 ELSE 1 END,
+        current.revision DESC, a.id ASC LIMIT 1`).bind(lease.submittedUrl).first<{ articleId: string; currentVersionId: string; readingPosition: string | null; currentDocument: string; captureKind: string }>();
     if (prior) {
       articleId = prior.articleId; expectedCurrentVersionId = prior.currentVersionId;
       const position = prior.readingPosition ? JSON.parse(prior.readingPosition) as { revisionId?: string; blockId?: string; fraction?: number } : null;

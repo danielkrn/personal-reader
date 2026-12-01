@@ -129,6 +129,64 @@ describe('immutable source publication and object retrieval', () => {
     expect((await env.DB.prepare("SELECT status FROM jobs WHERE id IN ('job-race-1','job-race-2') ORDER BY id").all()).results).toEqual([{status:'ready'},{status:'ready'}]);
   });
 
+  it('promotes only an empty exact-URL blocked article when full fetched content becomes available', async () => {
+    const url = 'https://www.linkedin.com/posts/example-post';
+    const publish = async (captureId: string, jobId: string, captureKind: 'blocked_link'|'supplied_fallback'|'telegram_post'|'fetched_link', blocks: unknown[], completeness: 'complete'|'incomplete') => {
+      await env.DB.prepare('INSERT INTO captures (id,captured_at,submitted_url,raw_update_json) VALUES (?,?,?,?)')
+        .bind(captureId,'2026-11-30T00:00:00Z',url,JSON.stringify({update_id:captureId})).run();
+      const token = `${jobId}-lease-token-123456`;
+      await env.DB.prepare("INSERT INTO jobs (id,capture_id,stage,status,attempt,lease_token,lease_expires_at) VALUES (?,?,'capture','processing',1,?,'2026-11-30T00:10:00Z')")
+        .bind(jobId,captureId,token).run();
+      return publishSource(env,jobId,{leaseToken:token,rawUpdateJson:JSON.stringify({update_id:captureId}),rawHtmlBase64:btoa('<html>synthetic capture</html>'),finalUrl:url,
+        document:{captureKind,completeness,blocks,sourceMetadata:{title:'Synthetic LinkedIn post',author:null,siteName:'LinkedIn',publishedAt:null}}},new Date('2026-11-30T00:02:00Z'));
+    };
+
+    await env.DB.prepare("INSERT INTO categories (id,name) VALUES ('linkedin-category','LinkedIn')").run();
+    expect(await publish('blocked-capture','blocked-job','blocked_link',[],'incomplete')).toBe('ok');
+    const originalArticleId = 'article-blocked-capture';
+    await env.DB.prepare(`UPDATE articles SET archived=1,bookmarked=1,assessments_visible=0,category_id='linkedin-category',
+      topics_json='["kept-topic"]',manual_order=17 WHERE id=?`).bind(originalArticleId).run();
+    const oldVersion = await env.DB.prepare('SELECT id,document_object_key,raw_html_object_key FROM article_versions WHERE article_id=?').bind(originalArticleId).first<{id:string;document_object_key:string;raw_html_object_key:string}>();
+    await env.DB.prepare("INSERT INTO analysis_runs (id,revision_id,stage,status,input_hash,provenance_json,result_json,assessments_json) VALUES ('blocked-analysis',?,'cleanup','accepted','blocked-hash','{}','{}','[]')")
+      .bind(oldVersion!.id).run();
+    const oldDocumentObject = await env.ARTICLE_FILES.get(oldVersion!.document_object_key);
+    const oldRawObject = await env.ARTICLE_FILES.get(oldVersion!.raw_html_object_key);
+    expect(oldDocumentObject).not.toBeNull(); expect(oldRawObject).not.toBeNull();
+
+    expect(await publish('fetched-capture','fetched-job','fetched_link',[{id:'p1',type:'paragraph',text:'Full public post text.'}],'complete')).toBe('ok');
+    const after = await env.DB.prepare(`SELECT id,current_version_id,archived,bookmarked,assessments_visible,category_id,topics_json,manual_order
+      FROM articles WHERE id=?`).bind(originalArticleId).first<Record<string,unknown>>();
+    expect(after).toMatchObject({id:originalArticleId,current_version_id:'version-fetched-capture',archived:1,bookmarked:1,assessments_visible:0,
+      category_id:'linkedin-category',topics_json:'["kept-topic"]',manual_order:17});
+    expect(await env.DB.prepare('SELECT count(*) AS n FROM articles').first()).toMatchObject({n:1});
+    expect(await env.DB.prepare('SELECT id FROM article_versions WHERE id=?').bind(oldVersion!.id).first()).not.toBeNull();
+    expect(await env.DB.prepare("SELECT id FROM analysis_runs WHERE id='blocked-analysis'").first()).not.toBeNull();
+    expect(await env.ARTICLE_FILES.get(oldVersion!.document_object_key)).not.toBeNull();
+    expect(await env.ARTICLE_FILES.get(oldVersion!.raw_html_object_key)).not.toBeNull();
+  });
+
+  it('does not promote supplied fallback, nonempty blocked captures, or Telegram posts by URL alone', async () => {
+    const url = 'https://www.linkedin.com/posts/shared-link';
+    const publish = async (captureId:string,jobId:string,captureKind:'supplied_fallback'|'blocked_link'|'telegram_post'|'fetched_link',blocks:unknown[])=>{
+      await env.DB.prepare('INSERT INTO captures (id,captured_at,submitted_url,raw_update_json) VALUES (?,?,?,?)').bind(captureId,'2026-11-30T00:00:00Z',url,'{}').run();
+      const token=`${jobId}-lease-token-123456`;
+      await env.DB.prepare("INSERT INTO jobs (id,capture_id,stage,status,attempt,lease_token,lease_expires_at) VALUES (?,?,'capture','processing',1,?,'2026-11-30T00:10:00Z')").bind(jobId,captureId,token).run();
+      return publishSource(env,jobId,{leaseToken:token,rawUpdateJson:'{}',rawHtmlBase64:btoa('<html>synthetic</html>'),finalUrl:url,
+        document:{captureKind,completeness:captureKind==='telegram_post'||captureKind==='fetched_link'?'complete':'incomplete',blocks,
+          sourceMetadata:{title:'Synthetic',author:null,siteName:'LinkedIn',publishedAt:null}}},new Date('2026-11-30T00:02:00Z'));
+    };
+    expect(await publish('fallback-other','fallback-other-job','supplied_fallback',[{id:'fallback',type:'paragraph',text:'Supplied text'}])).toBe('ok');
+    expect(await publish('blocked-nonempty','blocked-nonempty-job','blocked_link',[{id:'blocked',type:'paragraph',text:'Partial text'}])).toBe('ok');
+    expect(await publish('telegram-post','telegram-post-job','telegram_post',[{id:'post',type:'paragraph',text:'Forwarded post'}])).toBe('ok');
+    const idsBefore = (await env.DB.prepare('SELECT id,current_version_id FROM articles ORDER BY id').all<{id:string;current_version_id:string}>()).results;
+    expect(await publish('fetched-public','fetched-public-job','fetched_link',[{id:'full',type:'paragraph',text:'Full public fetched text'}])).toBe('ok');
+    expect((await env.DB.prepare('SELECT count(*) AS n FROM articles').first<{n:number}>())?.n).toBe(4);
+    for (const prior of idsBefore) expect(await env.DB.prepare('SELECT current_version_id FROM articles WHERE id=?').bind(prior.id).first()).toEqual({current_version_id:prior.current_version_id});
+    expect(await env.DB.prepare("SELECT id FROM articles WHERE id LIKE 'article-fetched-public'").first()).toBeNull();
+    const fetchedId=`article-${createHash('sha256').update(url).digest('hex')}`;
+    expect(await env.DB.prepare('SELECT id,current_version_id FROM articles WHERE id=?').bind(fetchedId).first()).toEqual({id:fetchedId,current_version_id:'version-fetched-public'});
+  });
+
   it('keeps blocked-link supplied caption and photo reachable through capture, publication, backup, and restore',async()=>{
     const privateUrl='https://www.linkedin.com/posts/example';
     const rawUpdate=JSON.stringify({update_id:901,message:{message_id:4,caption:`My field notes ${privateUrl}`,caption_entities:[],photo:[{file_id:'photo-file'}]}});

@@ -1,7 +1,7 @@
 import { createRequire } from 'node:module';
 import { JSDOM } from 'jsdom';
 import type { ArticleBlock, ArticleDocument, ArticleLink, SourceCapture } from '../shared/contracts.ts';
-import { isRelevantArticleImage, isXSourceUrl, selectArticleHtml, sourceForImage } from './content.ts';
+import { isLinkedInSourceUrl, isRelevantArticleImage, isXSourceUrl, selectArticleHtml, sourceForImage } from './content.ts';
 
 type ReadabilityResult = { title?: string; byline?: string | null; siteName?: string | null; publishedTime?: string | null; content?: string } | null;
 type ReadabilityClass = new (doc: Document, options?: Record<string, unknown>) => { parse(): ReadabilityResult };
@@ -43,6 +43,36 @@ function trimRanges(value: { text: string; links: ArticleLink[] }): { text: stri
   }) };
 }
 
+function linkedInPostMetadata(document: Document, selectedHtml: string): { title: string | null; author: string | null; publishedAt: string | null } | null {
+  const selectedDom = new JSDOM(selectedHtml);
+  let postText = '';
+  try { postText = selectedDom.window.document.querySelector('[data-test-id="main-feed-activity-card__commentary"], .attributed-text-segment-list__content')?.textContent ?? ''; }
+  finally { selectedDom.window.close(); }
+  if (!postText) return null;
+  const candidates: Record<string, unknown>[] = [];
+  for (const script of [...document.querySelectorAll('script[type="application/ld+json"]')]) {
+    try {
+      const parsed: unknown = JSON.parse(script.textContent ?? '');
+      const collect = (value: unknown) => {
+        if (Array.isArray(value)) value.forEach(collect);
+        else if (value && typeof value === 'object') {
+          const item = value as Record<string, unknown>;
+          const type = Array.isArray(item['@type']) ? item['@type'] : [item['@type']];
+          if (type.includes('DiscussionForumPosting')) candidates.push(item);
+          if (Array.isArray(item['@graph'])) collect(item['@graph']);
+        }
+      };
+      collect(parsed);
+    } catch { /* malformed structured metadata is ignored */ }
+  }
+  const source = candidates.find((candidate) => candidate.articleBody === postText);
+  if (!source) return null;
+  const authorValue = source.author && typeof source.author === 'object' ? source.author as Record<string, unknown> : null;
+  const author = typeof authorValue?.name === 'string' ? authorValue.name : typeof source.author === 'string' ? source.author : null;
+  const date = typeof source.datePublished === 'string' && Number.isFinite(Date.parse(source.datePublished)) ? new Date(source.datePublished).toISOString() : null;
+  return { title: typeof source.headline === 'string' && source.headline.trim() ? source.headline : null, author, publishedAt: date };
+}
+
 function telegramTextBlocks(capture: SourceCapture): ArticleBlock[] {
   const text = capture.text ?? ''; const blocks: ArticleBlock[] = [];
   const pattern = /\n\s*\n/g; let start = 0; let sequence = 0;
@@ -75,11 +105,17 @@ export function extractDocument(capture: SourceCapture): ArticleDocument {
   const dom = new JSDOM(capture.rawHtml, { url, runScripts: 'outside-only' });
   try {
     const doc = dom.window.document;
+    const linkedIn = isLinkedInSourceUrl(url);
     const semanticSource = doc.querySelector('article, main, [role="main"]');
-    const originalTitle = semanticSource?.querySelector('h1')?.textContent?.trim() || doc.querySelector('h1')?.textContent?.trim() || doc.title || '';
-    const linkedIn = /linkedin\.com/i.test(url) && /sign in|join linkedin|log in to linkedin/i.test(doc.body.textContent ?? '');
-    if (linkedIn) return { blocks: [], completeness: 'incomplete', warnings: ['source_blocked'] };
+    const originalTitle = linkedIn
+      ? doc.querySelector('article.main-feed-activity-card h1')?.textContent?.trim() || doc.title || ''
+      : semanticSource?.querySelector('h1')?.textContent?.trim() || doc.querySelector('h1')?.textContent?.trim() || doc.title || '';
     const semanticHtml = selectArticleHtml(capture.rawHtml, url);
+    if (linkedIn && !semanticHtml) {
+      const shell = /sign in|join linkedin|log in to linkedin/i.test(doc.body.textContent ?? '');
+      return { blocks: [], completeness: 'incomplete', warnings: [shell ? 'source_blocked' : 'article_body_not_found'] };
+    }
+    const linkedInMetadata = linkedIn && semanticHtml ? linkedInPostMetadata(doc, semanticHtml) : null;
     if (isXSourceUrl(url) && !semanticHtml) {
       const shell = /sign in|log in|sign up|cookies? settings|accept all cookies|create an account/i.test(doc.body.textContent ?? '');
       return { blocks: [], completeness: 'incomplete', warnings: [shell ? 'source_blocked' : 'article_body_not_found'] };
@@ -96,7 +132,7 @@ export function extractDocument(capture: SourceCapture): ArticleDocument {
     try {
       const article = semanticHtml ? (articleDom.window.document.body.firstElementChild ?? articleDom.window.document.body) : articleDom.window.document.body;
       const blocks: ArticleBlock[] = []; let sequence = 0;
-      const title = originalTitle || parsed?.title?.trim() || '';
+      const title = linkedInMetadata?.title || originalTitle || parsed?.title?.trim() || '';
       if (title) {
         const titleNode = article.querySelector('h1');
         const titleLinks = titleNode ? trimRanges(rangedText(titleNode, url)).links : [];
@@ -231,7 +267,7 @@ export function extractDocument(capture: SourceCapture): ArticleDocument {
       const hasBody = blocks.some((block) => block.type === 'paragraph' || block.type === 'quote' || block.type === 'code' || block.type === 'list');
       const hasImages = blocks.some((block) => block.type === 'image');
       if (!hasBody && !hasImages) return { blocks: [], completeness: 'incomplete', warnings: ['article_body_not_found'] };
-      return { blocks, completeness: capture.incompleteReason ? 'incomplete' : 'complete', ...(capture.incompleteReason ? { warnings: [capture.incompleteReason] } : {}), sourceMetadata: { title: title || null, author: parsed?.byline ?? null, siteName: parsed?.siteName ?? null, publishedAt: parsed?.publishedTime ?? null } };
+      return { blocks, completeness: capture.incompleteReason ? 'incomplete' : 'complete', ...(capture.incompleteReason ? { warnings: [capture.incompleteReason] } : {}), sourceMetadata: { title: title || null, author: linkedInMetadata?.author ?? parsed?.byline ?? null, siteName: linkedIn ? 'LinkedIn' : parsed?.siteName ?? null, publishedAt: linkedInMetadata?.publishedAt ?? parsed?.publishedTime ?? null } };
     } finally { articleDom.window.close(); }
   } finally { dom.window.close(); }
 }

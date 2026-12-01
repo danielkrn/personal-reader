@@ -1,5 +1,15 @@
 # Personal Reader operator handoff
 
+## LinkedIn public-post capture repair · 1 December 2026
+
+The reported LinkedIn capture was incorrectly empty/incomplete even though its saved public HTML contained the entire post. A page-wide sign-in regex treated navigation controls as a login wall. Image collection also scanned surrounding card/page images and did not recognize the authored image's `data-delayed-url`. The actual image was publicly retrievable as a valid 121,679-byte JPEG.
+
+The shared selector now matches the requested LinkedIn post card and keeps only its commentary and gallery in source order. It excludes profile images, social controls, comments, related posts and outside headings. A login-only page still remains incomplete. The delayed image attribute is supported; headline, author and publication metadata are reused only when the structured post body exactly matches the selected commentary. LinkedIn recognition uses an exact hostname allowlist.
+
+The affected item was repaired by re-extracting its genuine saved original and verified public image, through the running capture/publication API. The new immutable version keeps the existing article ID/URL and preferences instead of creating a duplicate. Runtime checks verified all 1,723 characters, 11 links, the authored JPEG byte-for-byte, the useful title and Paweł Huryn attribution, unchanged raw HTML and prior versions, and a complete capture state. Normal future captures need the local Node processor restarted to pick up these parser changes; the repaired article is already readable. Direct socket/DNS limits in this execution environment were not weakened for the check.
+
+Final root validation passed: **36 files / 248 tests**, production build and diff checks. GPT-6 Luna High implemented the narrow parser and identity-repair changes; independent GPT-6.1 Sol Ultra review cleared them. The stored image returned HTTP 200 and matched all 121,679 bytes; its retrieval endpoint uses the stored asset-key suffix, which can differ from the document block ID. Normal Codex cleanup completed on the repaired revision with no hide decisions. No UI, schema, authentication or model backend change was needed.
+
 ## Article URLs, deletion and long-post repair · 1 December 2026
 
 Article screens now use stable private `/articles/<articleId>` URLs, with browser-history/direct-entry loading and Copy article link. Generated-title provenance remains stored without the visible Generated title badge. The article menu includes a permanent-deletion confirmation and retry for unfinished cleanup. Migration 0010 adds a durable deletion journal and planned/in-flight object-upload fields; default source/analysis immutability remains enforced outside an active owner deletion. It was applied to the local database without changing the existing 9 articles, 11 versions, 11 captures or 10 analyses; the new journal was empty and foreign-key checks passed.
