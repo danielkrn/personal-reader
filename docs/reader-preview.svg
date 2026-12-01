@@ -1,0 +1,115 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1120" height="1000" viewBox="0 0 1120 1000" role="img" aria-labelledby="title description">
+  <title id="title">Personal Reader interface preview</title>
+  <desc id="description">Two dark mobile screens side by side: an Articles list and a practical guide to evaluating an AI agent before shipping it.</desc>
+  <rect width="1120" height="1000" fill="#111113"/>
+  <g font-family="-apple-system, BlinkMacSystemFont, Segoe UI, sans-serif">
+    <text x="40" y="60" fill="#f1f1f2" font-size="34" font-weight="520" letter-spacing="-1.1">Save it. Read it. Keep the original.</text>
+    <text x="42" y="91" fill="#a6a6af" font-size="13" letter-spacing=".15">Interface preview · illustrative articles</text>
+
+    <!-- Articles screen -->
+    <g transform="translate(32 126)">
+      <rect width="516" height="840" rx="19" fill="#151516" stroke="#343438"/>
+      <path d="M1 72H515" stroke="#303033"/>
+      <g fill="none" stroke="#a3a3aa" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round">
+        <path d="M27 29v23M19 32a4 4 0 0 1 4-4h4v23h-4a4 4 0 0 0-4 4zM35 32a4 4 0 0 0-4-4h-4v23h4a4 4 0 0 1 4 4z"/>
+        <path d="M481 33h15l-1 16h-13zM481 33l4-5h7l4 5"/>
+      </g>
+      <text x="54" y="43" fill="#ececed" font-size="15" font-weight="550">Personal Reader</text>
+
+      <text x="28" y="123" fill="#ececed" font-size="29" font-weight="520" letter-spacing="-.6">Articles</text>
+      <text x="141" y="123" fill="#a3a3aa" font-size="14">5</text>
+      <rect x="28" y="143" width="410" height="46" rx="8" fill="#1b1b1d" stroke="#303033"/>
+      <g fill="none" stroke="#a3a3aa" stroke-width="1.6" stroke-linecap="round">
+        <circle cx="48" cy="163" r="6.5"/><path d="m53 168 5 5"/>
+      </g>
+      <text x="68" y="168" fill="#92929a" font-size="14">Search articles</text>
+      <rect x="446" y="143" width="42" height="46" rx="8" fill="#1b1b1d" stroke="#303033"/>
+      <g stroke="#a3a3aa" stroke-width="1.5" stroke-linecap="round">
+        <path d="M458 156h18M458 164h18M458 172h18"/><circle cx="464" cy="156" r="2.3" fill="#1b1b1d"/><circle cx="471" cy="164" r="2.3" fill="#1b1b1d"/><circle cx="461" cy="172" r="2.3" fill="#1b1b1d"/>
+      </g>
+      <text x="28" y="220" fill="#a3a3aa" font-size="12">Captured · newest first</text>
+      <text x="456" y="220" fill="#bdbdc4" font-size="12">Change</text>
+      <path d="M28 234H488" stroke="#303033"/>
+
+      <g>
+        <text x="28" y="258" fill="#a3a3aa" font-size="12">Systems Journal <tspan fill="#626268">·</tspan> 6 min</text>
+        <text x="28" y="285" fill="#ececed" font-size="17" font-weight="550">How to evaluate an AI agent before</text>
+        <text x="28" y="307" fill="#ececed" font-size="17" font-weight="550">shipping it</text>
+        <text x="28" y="330" fill="#92929a" font-size="12">Technology <tspan fill="#626268">·</tspan> 30 Nov 2026</text>
+        <path d="M28 348H488" stroke="#303033"/>
+
+        <text x="28" y="372" fill="#a3a3aa" font-size="12">Engineering Notes <tspan fill="#626268">·</tspan> 8 min</text>
+        <text x="28" y="399" fill="#ececed" font-size="17" font-weight="530">Designing APIs that survive retries</text>
+        <text x="28" y="422" fill="#92929a" font-size="12">Technology <tspan fill="#626268">·</tspan> 30 Nov 2026</text>
+        <path d="M28 440H488" stroke="#303033"/>
+
+        <text x="28" y="464" fill="#a3a3aa" font-size="12">Systems Journal <tspan fill="#626268">·</tspan> 7 min</text>
+        <text x="28" y="491" fill="#ececed" font-size="17" font-weight="530">When SQLite is enough for your</text>
+        <text x="28" y="513" fill="#ececed" font-size="17" font-weight="530">application</text>
+        <text x="28" y="536" fill="#92929a" font-size="12">Technology <tspan fill="#626268">·</tspan> 29 Nov 2026</text>
+        <path d="M28 554H488" stroke="#303033"/>
+
+        <text x="28" y="578" fill="#a3a3aa" font-size="12">Product Fieldbook <tspan fill="#626268">·</tspan> 9 min</text>
+        <text x="28" y="605" fill="#ececed" font-size="17" font-weight="530">A practical guide to continuous</text>
+        <text x="28" y="627" fill="#ececed" font-size="17" font-weight="530">product discovery</text>
+        <text x="28" y="650" fill="#92929a" font-size="12">Product <tspan fill="#626268">·</tspan> 28 Nov 2026</text>
+        <path d="M28 668H488" stroke="#303033"/>
+
+        <text x="28" y="692" fill="#a3a3aa" font-size="12">Trail Notes <tspan fill="#626268">·</tspan> 5 min</text>
+        <text x="28" y="719" fill="#ececed" font-size="17" font-weight="530">Reading a mountain weather forecast</text>
+        <text x="28" y="742" fill="#92929a" font-size="12">Outdoors <tspan fill="#626268">·</tspan> 27 Nov 2026</text>
+        <path d="M28 760H488" stroke="#303033"/>
+      </g>
+      <g fill="none" stroke="#92929a" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round">
+        <circle cx="39" cy="798" r="9"/><path d="M39 793v5l3 2"/><path d="m476 794 5 5 5-5"/>
+      </g>
+      <text x="57" y="802" fill="#a3a3aa" font-size="12">2 links waiting for your laptop</text>
+    </g>
+
+    <!-- Reading screen -->
+    <g transform="translate(572 126)">
+      <rect width="516" height="840" rx="19" fill="#151516" stroke="#343438"/>
+      <path d="M1 64H515" stroke="#303033"/>
+      <g fill="none" stroke="#a3a3aa" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round">
+        <path d="m24 24-7 8 7 8M18 32h17"/>
+        <path d="M394 23h15v19l-7.5-5-7.5 5z"/><path d="M425 24h18v16h-18zM429 20h10"/>
+        <path d="M465 32h.01M473 32h.01M481 32h.01" stroke-width="3"/>
+      </g>
+      <text x="43" y="36" fill="#bdbdc4" font-size="13">Articles</text>
+      <text x="460" y="36" fill="#bdbdc4" font-family="Georgia,serif" font-size="20">Aa</text>
+
+      <text x="29" y="100" fill="#a3a3aa" font-size="12">Systems Journal</text>
+      <text x="29" y="144" fill="#ececed" font-size="31" font-weight="520" letter-spacing="-.7">How to evaluate an AI agent</text>
+      <text x="29" y="180" fill="#ececed" font-size="31" font-weight="520" letter-spacing="-.7">before shipping it</text>
+      <text x="29" y="212" fill="#a3a3aa" font-size="12">Applied Systems Lab · 27 Nov 2026 · 6 min read</text>
+
+      <rect x="29" y="235" width="458" height="75" rx="8" fill="#211f1c" stroke="#39352e"/>
+      <g fill="none" stroke="#d1ad74" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round">
+        <path d="m42 258 17-6v15l-17-5zM47 263l2 7h4l-2-8"/>
+      </g>
+      <text x="69" y="260" fill="#d1ad74" font-size="12" font-weight="550">Contains promotion</text>
+      <text x="376" y="260" fill="#c2b5a1" font-size="11">Hide assessments</text>
+      <text x="43" y="287" fill="#c0b8ad" font-size="12">A workshop mention is hidden; the practical evaluation guidance stays.</text>
+
+      <g fill="#dcdce0" font-family="Georgia, Times New Roman, serif" font-size="16.5">
+        <text x="29" y="350">Before shipping an AI agent, define real tasks it must complete,</text>
+        <text x="29" y="375">including ambiguous inputs and cases where it should stop or ask.</text>
+        <text x="29" y="417">For each task, write the expected outcome and acceptable evidence.</text>
+        <text x="29" y="442">Score the final result separately from tool behavior: a correct</text>
+        <text x="29" y="467">answer can still come from an unsafe action.</text>
+      </g>
+      <text x="29" y="518" fill="#ececed" font-size="20" font-weight="520">Test the whole workflow</text>
+      <g fill="#dcdce0" font-family="Georgia, Times New Roman, serif" font-size="16.5">
+        <text x="29" y="557">Use the same inputs and criteria across runs. Check tool choice,</text>
+        <text x="29" y="582">arguments, permission boundaries, error handling and recovery</text>
+        <text x="29" y="607">without repeating side effects.</text>
+        <text x="29" y="649">Track failures by type: wrong result, missed step, unsupported</text>
+        <text x="29" y="674">claim, unnecessary call, permission issue, timeout or failure to stop.</text>
+        <text x="29" y="716">Set release thresholds in advance. Treat critical failures as a hard</text>
+        <text x="29" y="741">stop, then re-run the task set after changing prompts, tools, models</text>
+        <text x="29" y="766">or policies. A successful demo alone is not enough.</text>
+      </g>
+      <text x="29" y="811" fill="#92929a" font-size="11">Illustrative sample article · source text and attribution are preserved</text>
+    </g>
+  </g>
+</svg>

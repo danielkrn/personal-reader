@@ -55,7 +55,7 @@ describe('serial capture stage', () => {
   });
 
   it('keeps unknown linked-page author/date null but preserves known forward-origin attribution', async () => {
-    const linked = input({ submittedUrl: 'https://example.test/post', forwardedText: null, rawUpdateJson: '{"message":{"text":"https://example.test/post","from":{"first_name":"Daniel"},"date":123}}' });
+    const linked = input({ submittedUrl: 'https://example.test/post', forwardedText: null, rawUpdateJson: '{"message":{"text":"https://example.test/post","from":{"first_name":"Reader"},"date":123}}' });
     const linkedClient = clientFor(linked);
     await createCaptureHandler(linkedClient.client, { fetchSource: async () => ({ submittedUrl: linked.submittedUrl, finalUrl: linked.submittedUrl, status: 200, contentType: 'text/html', rawBytes: new Uint8Array(), rawHtml: '<article><p>Linked page body.</p></article>', text: null, media: [], capturedAt: linked.capturedAt }), extractDocument: () => ({ blocks: [{ id: 'p1', type: 'paragraph', text: 'Linked page body.' }], completeness: 'complete', sourceMetadata: { title: 'Linked page', author: null, siteName: null, publishedAt: null } }) })(lease, new AbortController().signal);
     expect(linkedClient.published[0]).toMatchObject({ author: null, publishedAt: null, sourceName: null });

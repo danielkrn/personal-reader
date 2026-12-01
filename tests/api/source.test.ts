@@ -32,7 +32,7 @@ describe('immutable source publication and object retrieval', () => {
     const document = { blocks: [{ id: 'p1', type: 'paragraph', text: 'Original wording.' }, { id: 'image-1', type: 'image', objectKey: 'telegram-image-1', alt: 'Lake', caption: 'Morning' }], completeness: 'complete' as const,
       sourceMetadata: { title: null, author: null, siteName: null, publishedAt: null } };
     const png = Uint8Array.from([0x89,0x50,0x4e,0x47,0x0d,0x0a,0x1a,0x0a]);
-    const rawSourceUrl = 'https://cdn.syndication.twimg.com/tweet-result?id=2125696384003371454';
+    const rawSourceUrl = 'https://cdn.syndication.twimg.com/tweet-result?id=1234567890123456789';
     const payload = { leaseToken: lease!.leaseToken, rawUpdateJson: '{"update_id":1}', rawHtmlBase64: btoa('{"post":"raw capture"}'), sourceContentType: 'application/json', rawSourceUrl,
       finalUrl: null, document, media: [{ id: 'telegram-image-1', base64: btoa(String.fromCharCode(...png)), contentType: 'image/png', alt: 'Lake', caption: 'Morning', sourceUrl: null }] };
     const result = await publishSource(env, 'job-pub', payload, new Date('2026-11-30T00:02:00Z'));

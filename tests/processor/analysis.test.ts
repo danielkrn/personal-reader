@@ -57,21 +57,21 @@ describe('cleanup output validation', () => {
   });
 
   it('restores only an exact source-title author segment to v3 reader titles', () => {
-    const v3: ArticleModelInput = { ...input, promptVersion: 'cleanup-v3', metadata: { title: 'Source title | Dr. bart Jaworski · 29 comments', author: 'Dr. Bart Jaworski' } };
+    const v3: ArticleModelInput = { ...input, promptVersion: 'cleanup-v3', metadata: { title: 'Source title | Dr. example Author · 29 comments', author: 'Dr. Example Author' } };
     const output = { decisions: [], assessments: [], categorySuggestions: [], topicSuggestions: [], readerTitle: 'AI terms every product manager should know' };
     const result = validateAnalysis(v3, output);
-    expect(result.readerTitle).toBe('AI terms every product manager should know | Dr. bart Jaworski');
+    expect(result.readerTitle).toBe('AI terms every product manager should know | Dr. example Author');
 
     const repeated = validateAnalysis(v3, { ...output, readerTitle: result.readerTitle });
     expect(repeated.readerTitle).toBe(result.readerTitle);
-    expect(validateAnalysis(v3, { ...output, readerTitle: 'AI terms every product manager should know | Dr bart Jaworski' }).readerTitle).toBe('AI terms every product manager should know | Dr bart Jaworski');
+    expect(validateAnalysis(v3, { ...output, readerTitle: 'AI terms every product manager should know | Dr example Author' }).readerTitle).toBe('AI terms every product manager should know | Dr example Author');
     expect(validateAnalysis({ ...v3, metadata: { ...v3.metadata, title: 'Source title without author suffix' } }, output).readerTitle).toBe(output.readerTitle);
     expect(validateAnalysis({ ...v3, promptVersion: 'cleanup-v2' }, output).readerTitle).toBe(output.readerTitle);
-    expect(validateAnalysis(v3, { ...output, readerTitle: 'AI terms | Dr. Bart Jaworski' }).readerTitle).toBe('AI terms | Dr. Bart Jaworski');
+    expect(validateAnalysis(v3, { ...output, readerTitle: 'AI terms | Dr. Example Author' }).readerTitle).toBe('AI terms | Dr. Example Author');
 
     const longTitle = 'x'.repeat(110);
     expect(validateAnalysis(v3, { ...output, readerTitle: longTitle }).readerTitle).toBe(longTitle);
-    expect(validateAnalysis({ ...v3, metadata: { ...v3.metadata, author: 'Dr. Bart\nJaworski' } }, output).readerTitle).toBe(output.readerTitle);
+    expect(validateAnalysis({ ...v3, metadata: { ...v3.metadata, author: 'Dr. Example\nAuthor' } }, output).readerTitle).toBe(output.readerTitle);
   });
 
   it('keeps text visible when overlapping chunk decisions disagree', () => {

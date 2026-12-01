@@ -92,23 +92,23 @@ describe('verbatim source extraction', () => {
 
   it('captures public X syndication JSON, exact visible caption, entity links, and every photo in order', async () => {
     const text = 'Read 😀 this: https://t.co/a'; const linkStart = text.indexOf('https://t.co/a');
-    const body = { id_str: '2125696384003371454', text, display_text_range: [0, text.length],
+    const body = { id_str: '1234567890123456789', text, display_text_range: [0, text.length],
       entities: { urls: [{ url: 'https://t.co/a', expanded_url: 'https://example.test/guide', indices: [linkStart, text.length] }] },
-      created_at: '2026-11-25T22:01:00.000Z', user: { name: 'Alex Vacca', screen_name: 'itsalexvacca' },
-      photos: [{ url: 'https://pbs.twimg.com/media/HX_9l8SbIAAW0Zf.jpg', width: 1632, height: 2112 }, { url: 'https://pbs.twimg.com/media/HX_9mKUaIAAobna.png', width: 1632, height: 2112 }],
-      mediaDetails: [{ type: 'photo', media_url_https: 'https://pbs.twimg.com/media/HX_9l8SbIAAW0Zf.jpg', ext_alt_text: 'First panel' }, { type: 'photo', media_url_https: 'https://pbs.twimg.com/media/HX_9mKUaIAAobna.png', ext_alt_text: 'Second panel' }] };
+      created_at: '2026-11-25T22:01:00.000Z', user: { name: 'Example Author', screen_name: 'example_author' },
+      photos: [{ url: 'https://pbs.twimg.com/media/example-panel-1.jpg', width: 1632, height: 2112 }, { url: 'https://pbs.twimg.com/media/example-panel-2.png', width: 1632, height: 2112 }],
+      mediaDetails: [{ type: 'photo', media_url_https: 'https://pbs.twimg.com/media/example-panel-1.jpg', ext_alt_text: 'First panel' }, { type: 'photo', media_url_https: 'https://pbs.twimg.com/media/example-panel-2.png', ext_alt_text: 'Second panel' }] };
     const raw = new TextEncoder().encode(JSON.stringify(body)); const png = Uint8Array.from([0x89,0x50,0x4e,0x47,0x0d,0x0a,0x1a,0x0a]); const requested: string[] = [];
-    const original = 'https://x.com/itsalexvacca/status/2125696384003371454/photo/1?ref=reader';
+    const original = 'https://x.com/example_author/status/1234567890123456789/photo/1?ref=reader';
     const source = await fetchSource(original, { resolve: async () => [{ address: '93.184.216.34', family: 4 }], request: async (target) => {
       if (target.hostname === 'cdn.syndication.twimg.com') return { status: 200, headers: { 'content-type': 'application/json' }, bytes: raw };
       requested.push(target.href); return { status: 200, headers: { 'content-type': 'image/png' }, bytes: png };
     } });
     const doc = extractDocument(source);
     expect(source).toMatchObject({ submittedUrl: original, contentType: 'application/json', captureUrl: expect.stringContaining('cdn.syndication.twimg.com'), rawHtml: null });
-    expect(source.rawBytes).toEqual(raw); expect(requested).toEqual(['https://pbs.twimg.com/media/HX_9l8SbIAAW0Zf.jpg?name=4096x4096', 'https://pbs.twimg.com/media/HX_9mKUaIAAobna.png?name=4096x4096']);
+    expect(source.rawBytes).toEqual(raw); expect(requested).toEqual(['https://pbs.twimg.com/media/example-panel-1.jpg?name=4096x4096', 'https://pbs.twimg.com/media/example-panel-2.png?name=4096x4096']);
     expect(doc.blocks.map((block) => block.type === 'image' ? `${block.id}:${block.alt}` : block.type === 'paragraph' ? block.text : '')).toEqual(['Read 😀 this: https://t.co/a', 'x-image-1:First panel', 'x-image-2:Second panel']);
     expect(doc.blocks[0]).toMatchObject({ links: [{ exactText: 'https://t.co/a', url: 'https://example.test/guide', start: 14, end: 28 }] });
-    expect(doc.sourceMetadata).toMatchObject({ author: 'Alex Vacca @itsalexvacca', siteName: 'X', publishedAt: '2026-11-25T22:01:00.000Z' });
+    expect(doc.sourceMetadata).toMatchObject({ author: 'Example Author @example_author', siteName: 'X', publishedAt: '2026-11-25T22:01:00.000Z' });
   });
 
   it('prefers a full note body when public syndication includes it', async () => {
@@ -200,8 +200,8 @@ describe('verbatim source extraction', () => {
   });
 
   it('extracts only the identity-matched public LinkedIn post, its links, and delayed authored media despite page login chrome', async () => {
-    const url = 'https://www.linkedin.com/posts/example_a-useful-post-7528526934775984128-AB12/';
-    const html = `<html><head><title>Page title</title><script type="application/ld+json">${JSON.stringify({ '@type': 'DiscussionForumPosting', headline: 'Useful source headline', articleBody: 'The exact public post wording. See the guide, then continue.', author: { '@type': 'Person', name: 'Post author' }, datePublished: '2026-05-01T10:00:00Z' })}</script></head><body><nav><a>Sign in</a><button>Join now</button></nav><main><h1>Outside section chrome</h1><article class="main-feed-activity-card" data-activity-urn="urn:li:activity:9999999999999999999" data-attributed-urn="urn:li:share:7528526934775984128"><header><img data-delayed-url="/profile.png" alt="View profile for Author"><a>Author name</a></header><p data-test-id="main-feed-activity-card__commentary">The exact public post wording. See <a href="https://example.test/guide">the guide</a>, then continue.</p><ul data-test-id="feed-images-content"><li><img data-delayed-url="https://media.licdn.com/dms/image/example.png" alt="An authored diagram"></li></ul><div class="main-feed-activity-card__social-actions"><img data-delayed-url="https://static.licdn.com/icon.png" width="16" height="16" alt=""></div><section class="comment"><p>Unrelated comment text</p><img data-delayed-url="https://media.licdn.com/comment-avatar.png" alt="Commenter"></section><p>To view or add a comment, sign in.</p></article><article data-attributed-urn="urn:li:share:1111111111111111111"><p data-test-id="main-feed-activity-card__commentary">A different post.</p></article></main></body></html>`;
+    const url = 'https://www.linkedin.com/posts/example_a-useful-post-1234567890123456789-AB12/';
+    const html = `<html><head><title>Page title</title><script type="application/ld+json">${JSON.stringify({ '@type': 'DiscussionForumPosting', headline: 'Useful source headline', articleBody: 'The exact public post wording. See the guide, then continue.', author: { '@type': 'Person', name: 'Post author' }, datePublished: '2026-05-01T10:00:00Z' })}</script></head><body><nav><a>Sign in</a><button>Join now</button></nav><main><h1>Outside section chrome</h1><article class="main-feed-activity-card" data-activity-urn="urn:li:activity:9999999999999999999" data-attributed-urn="urn:li:share:1234567890123456789"><header><img data-delayed-url="/profile.png" alt="View profile for Author"><a>Author name</a></header><p data-test-id="main-feed-activity-card__commentary">The exact public post wording. See <a href="https://example.test/guide">the guide</a>, then continue.</p><ul data-test-id="feed-images-content"><li><img data-delayed-url="https://media.licdn.com/dms/image/example.png" alt="An authored diagram"></li></ul><div class="main-feed-activity-card__social-actions"><img data-delayed-url="https://static.licdn.com/icon.png" width="16" height="16" alt=""></div><section class="comment"><p>Unrelated comment text</p><img data-delayed-url="https://media.licdn.com/comment-avatar.png" alt="Commenter"></section><p>To view or add a comment, sign in.</p></article><article data-attributed-urn="urn:li:share:1111111111111111111"><p data-test-id="main-feed-activity-card__commentary">A different post.</p></article></main></body></html>`;
     const png = Uint8Array.from([0x89,0x50,0x4e,0x47,0x0d,0x0a,0x1a,0x0a]); const requested: string[] = [];
     const source = await fetchSource(url, { resolve: async () => [{ address: '93.184.216.34', family: 4 }], request: async (target) => {
       if (target.href === url) return { status: 200, headers: { 'content-type': 'text/html' }, bytes: new TextEncoder().encode(html) };
