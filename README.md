@@ -4,7 +4,7 @@ I kept saving interesting articles and posts from websites, LinkedIn and Telegra
 
 I wanted one private place to organise those saves and read them comfortably on my phone, without wading through ads, filler and self-promotion. Personal Reader collects them into a searchable library and uses optional AI cleanup to hide clutter, while keeping the original wording, useful images and source links. Hidden passages can be restored; useful storytelling stays.
 
-![Personal Reader articles and reading screens](docs/reader-preview.svg)
+![Personal Reader articles and reading screens](assets/reader-preview.svg)
 
 ## How it works
 
@@ -50,4 +50,4 @@ An optional Responses API cleanup backend requires `READER_CLEANUP_BACKEND=respo
 
 Hosting also requires a Cloudflare account, a D1 database, a private R2 bucket, Cloudflare Access, and a laptop for the processor. Replace the placeholder IDs and values in `wrangler.jsonc`; provision the resources and secrets yourself. Apply every migration, `0001.sql` through `0010_article_deletion.sql`, with `npx wrangler d1 migrations apply personal-reader --remote`, then run `npm run deploy`. Configure Access for the owner and add narrow bypass applications for `/api/telegram` and `/api/processor/*`: the Worker separately validates the Telegram secret/sender or processor bearer token. Do not bypass the rest of the API. Set `READER_PROCESSOR_URL` and `READER_PROCESSOR_TOKEN` on the laptop, matching the Worker URL and `PROCESSOR_TOKEN`, then run `npm run processor`.
 
-The repository does not create Cloudflare resources, apply hosted migrations, register a Telegram webhook, or keep those credentials for you. Detailed deployment, access, backup and recovery steps live in [docs/handoff.md](docs/handoff.md). Product behavior is specified in [docs/product-spec.md](docs/product-spec.md); visual reference is [docs/approved-wireframes.html](docs/approved-wireframes.html).
+The repository does not create Cloudflare resources, apply hosted migrations, register a Telegram webhook, or keep those credentials for you. Development notes, including the product specification, implementation plan, handoff and visual references, live in a local-only `docs/` directory. They are not included in repository clones.

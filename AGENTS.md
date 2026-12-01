@@ -1,6 +1,6 @@
 # Personal Reader
 
-Read docs/product-spec.md and the assigned task brief before changes. The spec is authoritative; docs/implementation-plan.md describes the planned interfaces and build order.
+When the local-only `docs/` directory is present, read `docs/product-spec.md` and the assigned task brief before changes; the spec is authoritative, and `docs/implementation-plan.md` describes planned interfaces and build order. Keep these local notes authoritative and preserve the directory on disk; do not add them to Git. In a clone where the notes are absent, use the README and task brief, and summarize actual validation and blockers in your task report.
 
 ## Invariants
 - Preserve original source text, typos, image associations and submitted URLs. Cleanup never regenerates the article body.
@@ -17,5 +17,5 @@ Read docs/product-spec.md and the assigned task brief before changes. The spec i
 - GPT-6.1 Terra is the approved escalation option if implementation is blocked.
 - The parent coordinates; do not dispatch subagents from an implementation task. Do not change unrelated files.
 
-Record actual validation and blockers in docs/handoff.md. Keep development context in the spec, plan, decisions and handoff; do not depend on chat history.
+When the local-only notes are present, record actual validation and blockers in `docs/handoff.md` and keep development context in the spec, plan, decisions and handoff. Do not depend on chat history or require these private notes in a clone.
 

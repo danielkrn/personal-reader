@@ -23,4 +23,4 @@ auth.json
 *.db
 *.db-*
 .dev.vars.*
-
+/docs/
