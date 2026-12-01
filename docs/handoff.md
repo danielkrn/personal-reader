@@ -14,6 +14,8 @@ Final root checks passed: **37 files / 259 tests**, production build and diff ch
 
 The two examples are already updated locally. Restart the owner Terminal app with Ctrl-C, then `npm run local -- --codex`, and refresh the reader to activate the new persistent processor and UI for future captures. Existing hosted, physical-phone, backup-recovery and factual-assessment release gates remain as recorded below.
 
+A subsequent owner-requested rerun also processed the two newest captures with the unchanged v3 Codex policy. Both received new accepted reading titles, verified in list/detail/search with one recorded usage event per run. Source-version rows, documents, original URLs and preferences stayed unchanged. The running owner processor claimed one job concurrently; final verification checked both fresh accepted run IDs after it finished, rather than treating one supervisor's idle state as completion. No application code or model settings changed.
+
 ## LinkedIn public-post capture repair · 1 December 2026
 
 The reported LinkedIn capture was incorrectly empty/incomplete even though its saved public HTML contained the entire post. A page-wide sign-in regex treated navigation controls as a login wall. Image collection also scanned surrounding card/page images and did not recognize the authored image's `data-delayed-url`. The actual image was publicly retrievable as a valid 121,679-byte JPEG.
