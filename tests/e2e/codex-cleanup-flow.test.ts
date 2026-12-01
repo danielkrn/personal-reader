@@ -75,7 +75,7 @@ if (args.includes('exec')) {
     return marker ? [{ blockId: block.id, hide: true, reason: 'Synthetic promotion fixture', confidence: 0.97, quote: marker }] : [];
   });
   const outputPath = args[args.indexOf('--output-last-message') + 1];
-  writeFileSync(outputPath, JSON.stringify({ decisions, assessments: [], categorySuggestions: [], topicSuggestions: [] }));
+  writeFileSync(outputPath, JSON.stringify({ decisions, assessments: [], categorySuggestions: [], topicSuggestions: [], readerTitle: 'Reader title for ' + packet.articleId }));
   process.stdout.write(JSON.stringify({ type: 'turn.completed', usage: { input_tokens: 100, output_tokens: 10, cached_input_tokens: 0 } }) + '\\n');
   process.exit(0);
 }
@@ -117,18 +117,20 @@ process.exit(0);
     const captureHandler = createCaptureHandler(client, { fetchSource: async () => { throw new Error('synthetic /post must not fetch the network'); } });
     const articleIds = new Map<string, string>();
     const sourceDocuments = new Map<string, string>();
+    const sourceTitles = new Map<string, { title: string; generatedTitle: number }>();
     for (let i = 0; i < captures.length; i++) {
       const lease = await client.claim(signal, ['capture']);
       expect(lease?.stage).toBe('capture');
       await captureHandler(lease!, signal);
-      const published = await env.DB.prepare(`SELECT v.article_id AS id, v.document_json AS document FROM article_versions v
-        JOIN jobs j ON j.article_id = v.article_id AND j.revision_id = v.id WHERE j.capture_id = ? AND j.stage = 'capture'`).bind(lease!.captureId).first<{ id: string; document: string }>();
+      const published = await env.DB.prepare(`SELECT v.article_id AS id, v.title AS title, v.generated_title AS generatedTitle, v.document_json AS document FROM article_versions v
+        JOIN jobs j ON j.article_id = v.article_id AND j.revision_id = v.id WHERE j.capture_id = ? AND j.stage = 'capture'`).bind(lease!.captureId).first<{ id: string; title: string; generatedTitle: number; document: string }>();
       expect(published?.id).toBeTruthy();
       const sourceText = JSON.stringify(JSON.parse(published!.document));
       const matchingCapture = captures.find((item) => sourceText.includes(item.secret));
       expect(matchingCapture).toBeTruthy();
       articleIds.set(matchingCapture!.secret, published!.id);
       sourceDocuments.set(matchingCapture!.secret, JSON.stringify(JSON.parse(published!.document)));
+      sourceTitles.set(matchingCapture!.secret, { title: published!.title, generatedTitle: published!.generatedTitle });
     }
 
     const diagnostics = createDiagnosticSink({ url: origin, token: env.PROCESSOR_TOKEN!, spoolDirectory: join(scratch, 'diagnostics'), fetcher: fetchLocal });
@@ -148,7 +150,7 @@ process.exit(0);
 
     const orderedArticleIds = captures.map((item) => articleIds.get(item.secret)!);
     expect(cleanupRuns.map((run) => run.articleId).sort()).toEqual([...orderedArticleIds].sort());
-    const audit = (await readFile(auditPath, 'utf8')).trim().split('\n').map((line) => JSON.parse(line) as { args: string[]; packet: { articleId: string; document: { blocks: { id: string; text?: string }[] } }; cwd: string; homeMatchesCwd: boolean; homeIsCodexHome: boolean; codexHome: string; credentialPresence: Record<string, boolean> });
+    const audit = (await readFile(auditPath, 'utf8')).trim().split('\n').map((line) => JSON.parse(line) as { args: string[]; packet: { articleId: string; metadata: { title: string; generatedTitle: boolean }; document: { blocks: { id: string; text?: string }[] } }; cwd: string; homeMatchesCwd: boolean; homeIsCodexHome: boolean; codexHome: string; credentialPresence: Record<string, boolean> });
     expect(audit).toHaveLength(2);
     expect(audit[0].packet.articleId).not.toBe(audit[1].packet.articleId);
     const packetA = JSON.stringify(audit.find((row) => row.packet.articleId === articleIds.get(captures[0].secret))?.packet);
@@ -160,11 +162,20 @@ process.exit(0);
     expect(new Set(audit.map((row) => row.cwd)).size).toBe(2);
     expect(audit.every((row) => row.homeMatchesCwd && !row.homeIsCodexHome && row.codexHome === readerHome && Object.values(row.credentialPresence).every((present) => !present))).toBe(true);
     expect(audit.every((row) => row.args.includes('--ephemeral') && row.args.includes('--ignore-user-config') && !row.args.some((arg) => ['resume', 'fork', '--last', '--yolo', '--dangerously-bypass-approvals-and-sandbox'].includes(arg)))).toBe(true);
+    for (const item of captures) {
+      const packet = audit.find((row) => row.packet.articleId === articleIds.get(item.secret))!.packet;
+      expect(packet.metadata.title).toBe(sourceTitles.get(item.secret)?.title);
+      expect(packet.metadata.generatedTitle).toBe(sourceTitles.get(item.secret)?.generatedTitle === 1);
+    }
 
-    for (const [index, item] of captures.entries()) {
+    for (const item of captures) {
       const articleId = articleIds.get(item.secret)!;
       const detailResponse = await localApp.fetch(new Request(`${origin}/api/articles/${articleId}`, { headers: { host } }), env);
-      const detail = await detailResponse.json() as { originalUrl: string; document: { blocks: { id: string; text?: string }[] }; cleanup: { decisions: { blockId: string; hide: boolean; quote?: string }[] } | null };
+      const detail = await detailResponse.json() as { title: string; originalTitle?: string; originalUrl: string; document: { blocks: { id: string; text?: string }[] }; cleanup: { readerTitle?: string | null; decisions: { blockId: string; hide: boolean; quote?: string }[] } | null };
+      const expectedReaderTitle = `Reader title for ${articleId}`;
+      expect(detail.title).toBe(expectedReaderTitle);
+      expect(detail.originalTitle).toBe(sourceTitles.get(item.secret)?.title);
+      expect(detail.cleanup?.readerTitle).toBe(expectedReaderTitle);
       expect(detail.originalUrl).toBe(item.url);
       const blocks = detail.document.blocks;
       const exactBody = blocks.map((block) => block.text ?? '').join('\n\n');
@@ -180,6 +191,12 @@ process.exit(0);
       expect(JSON.parse(capture!.raw).message.text).toContain(item.secret);
       expect(JSON.parse(capture!.document).blocks).toEqual(blocks);
       expect(JSON.stringify(JSON.parse(capture!.document))).toBe(sourceDocuments.get(item.secret));
+      const storedVersion = await env.DB.prepare('SELECT title, generated_title AS generatedTitle FROM article_versions WHERE id = ?')
+        .bind(capture!.revisionId).first<{ title: string; generatedTitle: number }>();
+      expect(storedVersion).toEqual(sourceTitles.get(item.secret));
+      const listResponse = await localApp.fetch(new Request(`${origin}/api/articles`, { headers: { host } }), env);
+      const list = await listResponse.json() as { id: string; title: string }[];
+      expect(list.find((article) => article.id === articleId)?.title).toBe(expectedReaderTitle);
       expect(await env.DB.prepare('SELECT count(*) AS n FROM article_versions WHERE article_id = ?').bind(articleId).first<{ n: number }>()).toMatchObject({ n: 1 });
       expect(await env.DB.prepare('SELECT status, revision_id AS revisionId, input_hash AS inputHash FROM analysis_runs WHERE revision_id = ? AND stage = \'cleanup\'')
         .bind(capture!.revisionId).first<{ status: string; revisionId: string; inputHash: string }>()).toMatchObject({ status: 'accepted', revisionId: capture!.revisionId });

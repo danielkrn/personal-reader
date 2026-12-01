@@ -2,7 +2,7 @@ import type { Env } from '../shared/contracts.ts';
 import { accessResponse } from './access.ts';
 import { getArticle, listArticles, moveArticle, patchArticle } from './articles.ts';
 import { receiveTelegram } from './telegram.ts';
-import { handleProcessorRoute, requestFactCheck } from './jobs.ts';
+import { handleProcessorRoute, requestCleanup, requestFactCheck } from './jobs.ts';
 import { readArticleImage, readSourceObject, readCaptureArchive } from './source.ts';
 import { createCategory, listCategories } from './categories.ts';
 import { listUnpublishedCaptures } from './captures.ts';
@@ -39,6 +39,14 @@ export function createApp(authorize: RequestAuthorizer = accessResponse) {
       const result = await requestFactCheck(env, factCheckMatch[1]);
       if (result === 'disabled') return jsonError('Fact checking is not enabled for this installation', 503);
       if (result === 'missing') return jsonError('Article revision is unavailable', 404);
+      return Response.json({ ok: true, status: result }, { status: result === 'queued' ? 202 : 200, headers: { 'cache-control': 'no-store' } });
+    }
+    const cleanupMatch = url.pathname.match(/^\/api\/articles\/([A-Za-z0-9_-]+)\/cleanup$/);
+    if (cleanupMatch && request.method === 'POST') {
+      if (request.headers.get('origin') !== url.origin) return jsonError('Same-origin request required', 403);
+      const result = await requestCleanup(env, cleanupMatch[1]);
+      if (result === 'missing') return jsonError('Article revision is unavailable', 404);
+      if (result === 'deleting') return jsonError('Article deletion is in progress', 409);
       return Response.json({ ok: true, status: result }, { status: result === 'queued' ? 202 : 200, headers: { 'cache-control': 'no-store' } });
     }
     if (url.pathname === '/api/categories' && request.method === 'POST') {

@@ -17,7 +17,7 @@
 - One **Articles** list. No backlog or in-progress view. Archived articles are excluded by default; **Show archived** includes them. Support archive/unarchive, bookmarks and manual ordering.
 - Native continuous article scrolling, no pagination or scroll override; reading controls in the header; source metadata at the end. Retain reading position without adding a progress view.
 - Preserve source wording, typos, links, captions and image associations. Store the original submitted URL separately from any canonical URL. Missing author/publication date remains unknown.
-- Keep the original title when present. Generate a relevant title only when missing, and retain that generated/original distinction in metadata.
+- Reuse a clear useful source title. During cleanup, choose a concise title when the source title is missing, too long, clickbait or contaminated with promotion/social controls. Preserve the immutable source title and store the reading title in the accepted revision-scoped analysis; show it consistently in Articles, Reading and search.
 - Hide filler only when it adds no value. Retain useful storytelling and useful onward references. Keep uncertain passages visible. Cleanup is reversible.
 - **Hide assessments / Show assessments** is an article preference, remembered across visits/devices. It controls promotional panels and factual annotations together, without deleting either.
 - No application registration/account system. Private hosted access may use an infrastructure sign-in gate. New captures may wait for the laptop; saved articles remain available independently.

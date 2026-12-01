@@ -1,0 +1,22 @@
+import { createHash } from 'node:crypto';
+import { describe, expect, it } from 'vitest';
+import { readCleanupPrompt } from '../../src/processor/cleanup-prompt.ts';
+import { CLEANUP_PROMPT_HASH, CLEANUP_PROMPT_VERSION, SUPPORTED_CLEANUP_PROMPT_VERSIONS } from '../../src/shared/reader-policy.ts';
+
+describe('versioned cleanup prompts', () => {
+  it('keeps frozen v1 and v2 bytes and resolves the current v3 prompt by version', async () => {
+    const [v1, v2, v3] = await Promise.all([readCleanupPrompt('cleanup-v1'), readCleanupPrompt('cleanup-v2'), readCleanupPrompt('cleanup-v3')]);
+    expect(createHash('sha256').update(v1).digest('hex')).toBe('ca1efb384b21297266d925377a9fcbfd8283a76ba3b555d215e1f3f8e7df6389');
+    expect(createHash('sha256').update(v2).digest('hex')).toBe('da2af22c2253f7361e87158bfb14bc241000268ac2dc43ea7c1297d927d77647');
+    expect(createHash('sha256').update(v3).digest('hex')).toBe(CLEANUP_PROMPT_HASH);
+    expect(CLEANUP_PROMPT_VERSION).toBe('cleanup-v3');
+    expect(SUPPORTED_CLEANUP_PROMPT_VERSIONS).toEqual(['cleanup-v1', 'cleanup-v2', 'cleanup-v3']);
+    expect(v2).toContain('metadata.generatedTitle');
+    expect(v3).toContain('smallest possible edits');
+    expect(v3).toContain('12 free open-source skills for Atlas 3.2');
+  });
+
+  it('fails closed for unknown frozen prompt versions', async () => {
+    await expect(readCleanupPrompt('../cleanup-v2')).rejects.toThrow('cleanup_policy_snapshot_unavailable');
+  });
+});

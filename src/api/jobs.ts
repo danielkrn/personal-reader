@@ -2,7 +2,7 @@ import type { Env, JobLease } from '../shared/contracts.ts';
 import { processorAuth, proxyTelegramMedia } from './telegram.ts';
 import { repairCaptureFeedback, syncCaptureFeedback } from './telegram-feedback.ts';
 import { publishSource } from './source.ts';
-import { FACT_CHECK_POLICY_VERSION, FACT_CHECK_PROMPT_HASH, FACT_CHECK_PROMPT_VERSION } from '../shared/reader-policy.ts';
+import { CLEANUP_PROMPT_HASH, CLEANUP_PROMPT_VERSION, FACT_CHECK_POLICY_VERSION, FACT_CHECK_PROMPT_HASH, FACT_CHECK_PROMPT_VERSION, READER_POLICY_VERSION, SUPPORTED_CLEANUP_PROMPT_VERSIONS } from '../shared/reader-policy.ts';
 import { ingestDiagnostics } from './diagnostics.ts';
 
 const jsonError = (error: string, status: number) => Response.json({ error }, { status });
@@ -11,7 +11,7 @@ const retryDelay = (attempt: number) => attempt <= 1 ? 30_000 : 120_000;
 type JobRow = { id: string; capture_id: string | null; article_id: string | null; revision_id: string | null; stage: string; attempt: number; lease_token: string; lease_expires_at: string; input_hash: string | null; policy_snapshot_json: string | null };
 type JobPayload = Record<string, unknown> & { leaseToken?: unknown };
 
-export async function claimJob(env: Env, now = new Date(), token: string = crypto.randomUUID(), stages?: string[]): Promise<JobLease | null> {
+export async function claimJob(env: Env, now = new Date(), token: string = crypto.randomUUID(), stages?: string[], supportedCleanupPromptVersions?: readonly string[]): Promise<JobLease | null> {
   const time = now.toISOString();
   const expiry = new Date(now.getTime() + leaseMilliseconds).toISOString();
   // Exhausted abandoned jobs become visibly failed after restart instead of looping forever.
@@ -21,14 +21,17 @@ export async function claimJob(env: Env, now = new Date(), token: string = crypt
   // A single UPDATE..RETURNING is the atomic claim; competing supervisors cannot claim the same row.
   const filter = stages ? `AND stage IN (${stages.map(() => '?').join(',')})` : '';
   if (stages && !stages.length) return null;
+  const cleanupSupportFilter = supportedCleanupPromptVersions === undefined ? '' : supportedCleanupPromptVersions.length
+    ? `AND (stage != 'cleanup' OR json_extract(policy_snapshot_json, '$.promptVersion') IN (${supportedCleanupPromptVersions.map(() => '?').join(',')}))`
+    : `AND stage != 'cleanup'`;
   const row = await env.DB.prepare(`UPDATE jobs SET status = 'processing', lease_token = ?, lease_expires_at = ?,
     heartbeat_at = ?, attempt = attempt + 1, updated_at = ?
     WHERE id = (SELECT id FROM jobs WHERE attempt < 3 AND (stage NOT IN ('cleanup','fact_check') OR policy_snapshot_json IS NOT NULL) AND
       ((status = 'queued' AND (retry_after IS NULL OR retry_after <= ?)) OR
-       (status = 'processing' AND lease_expires_at <= ?)) ${filter}
+       (status = 'processing' AND lease_expires_at <= ?)) ${filter} ${cleanupSupportFilter}
       ORDER BY created_at, id LIMIT 1)
     RETURNING id, capture_id, article_id, revision_id, stage, attempt, lease_token, lease_expires_at, input_hash, policy_snapshot_json`)
-    .bind(token, expiry, time, time, time, time, ...(stages ?? [])).first<JobRow>();
+    .bind(token, expiry, time, time, time, time, ...(stages ?? []), ...(supportedCleanupPromptVersions ?? [])).first<JobRow>();
   return row ? toLease(row) : null;
 }
 
@@ -89,6 +92,46 @@ export async function requestFactCheck(env: Env, articleId: string, now = new Da
     .bind(crypto.randomUUID(),snapshot,row.inputHash,nowText,nowText,articleId,row.revisionId,row.inputHash).run();}
   catch(error){const concurrent=await env.DB.prepare(`SELECT id FROM jobs WHERE article_id=? AND revision_id=? AND stage='fact_check' AND status IN ('queued','processing') LIMIT 1`).bind(articleId,row.revisionId).first<{id:string}>();if(concurrent)return 'already_active';throw error}
   return 'queued';
+}
+
+export async function requestCleanup(env: Env, articleId: string, now = new Date()): Promise<'queued' | 'already_active' | 'missing' | 'deleting'> {
+  const nowText = now.toISOString();
+  const row = await env.DB.prepare(`SELECT a.current_version_id AS revisionId, v.input_hash AS inputHash, v.capture_id AS captureId
+    FROM articles a JOIN article_versions v ON v.id = a.current_version_id AND v.article_id = a.id
+    WHERE a.id = ? AND NOT EXISTS (SELECT 1 FROM article_deletions d WHERE d.article_id = a.id AND d.state IN ('pending','failed'))`)
+    .bind(articleId).first<{ revisionId: string; inputHash: string; captureId: string }>();
+  if (!row) {
+    const exists = await env.DB.prepare('SELECT id FROM articles WHERE id = ?').bind(articleId).first<{ id: string }>();
+    return exists ? 'deleting' : 'missing';
+  }
+  const categories = await env.DB.prepare('SELECT name FROM categories ORDER BY name').all<{ name: string }>();
+  const snapshot = JSON.stringify({ version: READER_POLICY_VERSION, promptVersion: CLEANUP_PROMPT_VERSION, promptHash: CLEANUP_PROMPT_HASH,
+    categories: categories.results.map(category => category.name), preferences: [] });
+  const active = await env.DB.prepare(`SELECT id, policy_snapshot_json AS snapshot FROM jobs WHERE article_id = ? AND revision_id = ? AND input_hash = ?
+    AND stage = 'cleanup' AND status IN ('queued','processing') ORDER BY created_at DESC, id DESC LIMIT 1`)
+    .bind(articleId, row.revisionId, row.inputHash).first<{ id: string; snapshot: string | null }>();
+  if (active?.snapshot === snapshot) return 'already_active';
+  if (active) await env.DB.prepare(`UPDATE jobs SET status = 'failed', lease_token = NULL, lease_expires_at = NULL, retry_after = NULL,
+    error_code = 'cleanup_superseded_policy', updated_at = ? WHERE id = ? AND stage = 'cleanup' AND status IN ('queued','processing') AND policy_snapshot_json IS ?`)
+    .bind(nowText, active.id, active.snapshot).run();
+  const id = crypto.randomUUID();
+  try {
+    const result = await env.DB.prepare(`INSERT INTO jobs (id, article_id, capture_id, revision_id, stage, status, input_hash, policy_snapshot_json, created_at, updated_at)
+      SELECT ?, a.id, v.capture_id, v.id, 'cleanup', 'queued', v.input_hash, ?, ?, ?
+      FROM articles a JOIN article_versions v ON v.id = a.current_version_id AND v.article_id = a.id
+      WHERE a.id = ? AND v.id = ? AND v.input_hash = ?
+        AND NOT EXISTS (SELECT 1 FROM article_deletions d WHERE d.article_id = a.id AND d.state IN ('pending','failed'))
+        AND NOT EXISTS (SELECT 1 FROM jobs j WHERE j.article_id = a.id AND j.revision_id = v.id AND j.input_hash = v.input_hash
+          AND j.stage = 'cleanup' AND j.status IN ('queued','processing'))`)
+      .bind(id, snapshot, nowText, nowText, articleId, row.revisionId, row.inputHash).run();
+    if ((result.meta?.changes ?? 0) === 1) return 'queued';
+  } catch {
+    // A concurrent owner request may have inserted the identical job.
+  }
+  const concurrent = await env.DB.prepare(`SELECT id FROM jobs WHERE article_id = ? AND revision_id = ? AND input_hash = ?
+    AND stage = 'cleanup' AND status IN ('queued','processing') AND policy_snapshot_json = ? LIMIT 1`)
+    .bind(articleId, row.revisionId, row.inputHash, snapshot).first<{ id: string }>();
+  return concurrent ? 'already_active' : 'missing';
 }
 
 export async function completeJob(env: Env, jobId: string, completion: Completion, now = new Date()): Promise<boolean> {
@@ -154,7 +197,7 @@ export async function readJobInput(env: Env, jobId: string, token: string, now =
 /** An analysis lease receives only its assigned immutable revision, never another article. */
 export async function readLeasedArticle(env: Env, jobId: string, token: string, now = new Date()): Promise<Record<string, unknown> | null> {
   return env.DB.prepare(`SELECT j.article_id AS articleId, j.revision_id AS revisionId, j.input_hash AS inputHash,
-    v.document_json AS documentJson, v.title, v.source_name AS sourceName, v.author, v.published_at AS publishedAt, v.source_url AS sourceUrl,
+    v.document_json AS documentJson, v.title, v.generated_title AS generatedTitle, v.source_name AS sourceName, v.author, v.published_at AS publishedAt, v.source_url AS sourceUrl,
     j.policy_snapshot_json AS policySnapshotJson
     FROM jobs j JOIN articles a ON a.id = j.article_id AND a.current_version_id = j.revision_id
     JOIN article_versions v ON v.id = j.revision_id AND v.article_id = j.article_id AND v.input_hash = j.input_hash
@@ -181,7 +224,14 @@ export async function handleProcessorRoute(request: Request, env: Env, path: str
     const payload = await body(request);
     if (!payload) return jsonError('Invalid JSON', 400);
     const stages = Array.isArray(payload.stages) && payload.stages.every((stage) => typeof stage === 'string') ? payload.stages as string[] : undefined;
-    const lease = await claimJob(env, now, crypto.randomUUID(), stages);
+    const requestedVersions = payload.supportedCleanupPromptVersions;
+    let supportedVersions: readonly string[];
+    if (requestedVersions === undefined) supportedVersions = ['cleanup-v1'];
+    else if (!Array.isArray(requestedVersions) || requestedVersions.length > SUPPORTED_CLEANUP_PROMPT_VERSIONS.length ||
+      !requestedVersions.every((version) => typeof version === 'string' && (SUPPORTED_CLEANUP_PROMPT_VERSIONS as readonly string[]).includes(version)) ||
+      new Set(requestedVersions).size !== requestedVersions.length) return jsonError('Invalid cleanup prompt capabilities', 400);
+    else supportedVersions = requestedVersions as string[];
+    const lease = await claimJob(env, now, crypto.randomUUID(), stages, supportedVersions);
     if (lease?.stage === 'capture' && lease.captureId) await syncCaptureFeedback(env, lease.captureId).catch(() => undefined);
     else if (!lease) await repairCaptureFeedback(env).catch(() => undefined);
     return Response.json(lease, { headers: { 'cache-control': 'no-store' } });
@@ -210,6 +260,7 @@ export async function handleProcessorRoute(request: Request, env: Env, path: str
     if (!value) return jsonError('Analysis lease is stale or revision/hash/policy snapshot is unavailable', 409);
     try { value.policySnapshot = JSON.parse(String(value.policySnapshotJson)); } catch { return jsonError('Cleanup policy snapshot is invalid', 409); }
     delete value.policySnapshotJson;
+    value.generatedTitle = value.generatedTitle === 1;
     return Response.json(value, { headers: { 'cache-control': 'no-store' } });
   }
   const source = path.match(/^\/api\/processor\/jobs\/([A-Za-z0-9_-]+)\/source$/);

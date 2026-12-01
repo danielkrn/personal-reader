@@ -1,7 +1,7 @@
 {
-  "version": "reader-policy-v1",
-  "promptVersion": "cleanup-v1",
-  "promptHash": "ca1efb384b21297266d925377a9fcbfd8283a76ba3b555d215e1f3f8e7df6389",
+  "version": "reader-policy-v3",
+  "promptVersion": "cleanup-v3",
+  "promptHash": "ece06b81cfa591ec23a2367838cccab1d22f1855080df6f0d16dbe3bf0092e53",
   "categories": [],
   "preferences": [],
   "requiredEffectiveControls": [

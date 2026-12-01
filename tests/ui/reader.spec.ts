@@ -15,9 +15,9 @@ const summaries: ArticleSummary[] = [
   { id: 'a2', title: 'An archived piece', generatedTitle: false, sourceName: 'Field Notes', author: null, publishedAt: '2026-11-18T00:00:00Z', capturedAt: '2026-11-29T00:00:00Z', readingMinutes: 4, archived: true, bookmarked: true, assessmentsVisible: false, categoryId: 'cat-outdoors', topics: ['Walking'], manualOrder: 1, readingPosition: null },
 ];
 const detail: ArticleDetail = {
-  ...summaries[0], currentVersionId: 'v1', originalUrl: 'https://fieldnotes.example/original?ref=telegram', canonicalUrl: 'https://fieldnotes.example/canonical',
+  ...summaries[0], currentVersionId: 'v1', originalTitle: 'A useful article', originalUrl: 'https://fieldnotes.example/original?ref=telegram', canonicalUrl: 'https://fieldnotes.example/canonical',
   document: { blocks: [{ id: 'p1', type: 'paragraph', text: 'The exact source wording stays unchanged.' }, { id: 'p2', type: 'paragraph', text: 'Useful context before. A retained promotional line. Useful context after.' }, { id: 'list-1', type: 'list', ordered: false, items: ['Read the reference guide'], links: [{ exactText: 'reference guide', url: 'https://fieldnotes.example/reference' }] }, { id: 'code-1', type: 'code', text: 'const guide = "reference";', links: [{ exactText: 'reference', url: 'https://fieldnotes.example/code-reference' }, { exactText: 'const', url: 'javascript:alert(1)' }] }, { id: 'image-1', type: 'image', objectKey: 'articles/a1/image.png', alt: 'Mountain valley', caption: 'An image caption', sourceUrl: 'https://images.example/photo' }], completeness: 'complete' },
-  assessments: ['Promotional signals were detected.'], cleanup: { runId: 'run-1', revisionId: 'v1', inputHash: 'hash', promptVersion: 'p1', model: 'offline', decisions: [{ blockId: 'p2', hide: true, quote: 'A retained promotional line.', reason: 'promotion', confidence: 0.9 }], categorySuggestions: [], topicSuggestions: [] },
+  assessments: ['Promotional signals were detected.'], cleanup: { runId: 'run-1', revisionId: 'v1', inputHash: 'hash', promptVersion: 'p2', model: 'offline', decisions: [{ blockId: 'p2', hide: true, quote: 'A retained promotional line.', reason: 'promotion', confidence: 0.9 }], categorySuggestions: [], topicSuggestions: [] },
 };
 
 let root: Root | undefined;
@@ -25,7 +25,7 @@ let host: HTMLDivElement;
 const originalClipboardDescriptor = Object.getOwnPropertyDescriptor(navigator, 'clipboard');
 (globalThis as any).IS_REACT_ACT_ENVIRONMENT = true;
 function response(body: unknown, status = 200) { return Promise.resolve(new Response(JSON.stringify(body), { status, headers: { 'content-type': 'application/json' } })); }
-async function mount(width: number, pathname = '/', options: { deletionPending?: boolean } = {}) {
+async function mount(width: number, pathname = '/', options: { deletionPending?: boolean; readerTitle?: string | null } = {}) {
   Object.defineProperty(window, 'innerWidth', { configurable: true, value: width });
   window.history.replaceState(null, '', pathname);
   window.scrollTo = vi.fn();
@@ -55,7 +55,7 @@ async function mount(width: number, pathname = '/', options: { deletionPending?:
     if (url === '/api/captures/status') return response(captures);
     if (url === '/api/categories' && method === 'POST') return response({ id: 'cat-new', name: body.name }, 201);
     if (url === '/api/categories') return response(categories);
-    if (url === '/api/articles/a1' && method === 'GET') return response({ ...detail, generatedTitle: true, deletionPending: options.deletionPending ?? false });
+    if (url === '/api/articles/a1' && method === 'GET') return response({ ...detail, ...(Object.hasOwn(options, 'readerTitle') ? { title: options.readerTitle ?? detail.originalTitle ?? detail.title } : {}), generatedTitle: true, deletionPending: options.deletionPending ?? false });
     if (url === '/api/articles/a2' && method === 'GET') return response({ ...detail, ...summaries[1], currentVersionId: 'v2', originalUrl: 'https://fieldnotes.example/archive', document: { blocks: [{ id: 'p1', type: 'paragraph', text: 'Archived article body.' }], completeness: 'complete' } });
     if (url.startsWith('/api/articles/') && method === 'DELETE') return response({ ok: true });
     if (url.endsWith('/move') && method === 'POST') return response({ ok: true });
@@ -71,6 +71,63 @@ async function selectValue(selector:string,value:string){const target=host.query
 afterEach(async () => { if (root) await act(async () => root!.unmount()); root = undefined; host?.remove(); if(originalClipboardDescriptor)Object.defineProperty(navigator,'clipboard',originalClipboardDescriptor);else delete (navigator as {clipboard?:Clipboard}).clipboard; vi.unstubAllGlobals(); vi.restoreAllMocks(); });
 
 describe('approved reader UI interactions', () => {
+  it('uses the projected reader title and restores the source title in original view', async () => {
+    await mount(390, '/articles/a1', { readerTitle: 'Concise reader title' });
+    expect(host.querySelector('.reading-column h1')?.textContent).toBe('Concise reader title');
+    await click('button[aria-label="More article actions"]');
+    const original = [...host.querySelectorAll('button')].find(button => button.textContent?.includes('View original text'));
+    expect(original).toBeDefined(); await act(async () => original!.click());
+    expect(host.querySelector('.reading-column h1')?.textContent).toBe('A useful article');
+    await click('button[aria-label="More article actions"]');
+    const clean = [...host.querySelectorAll('button')].find(button => button.textContent?.includes('Return to clean view'));
+    expect(clean).toBeDefined(); await act(async () => clean!.click());
+    expect(host.querySelector('.reading-column h1')?.textContent).toBe('Concise reader title');
+  });
+
+  it('hides only a matching first source-title heading in clean view and restores it on request', async () => {
+    const savedTitle = detail.originalTitle;
+    const savedReaderTitle = detail.title;
+    const savedBlocks = detail.document.blocks;
+    const savedCleanup = detail.cleanup;
+    const sourceTitle = 'A long original title with social clutter';
+    const readerTitle = 'A concise accepted title';
+    detail.originalTitle = sourceTitle;
+    detail.title = readerTitle;
+    detail.document.blocks = [
+      { id: 'source-title-heading', type: 'heading', level: 2, text: sourceTitle },
+      { id: 'body-after-title', type: 'paragraph', text: 'The original paragraph remains visible.' },
+      { id: 'later-matching-heading', type: 'heading', level: 2, text: sourceTitle },
+    ];
+    detail.cleanup = { ...detail.cleanup!, decisions: [] };
+    try {
+      await mount(390, '/articles/a1');
+      const firstHeading = host.querySelector<HTMLElement>('[data-block-id="source-title-heading"]')!;
+      const laterHeading = host.querySelector<HTMLElement>('[data-block-id="later-matching-heading"]')!;
+      expect(host.querySelector('.reading-column h1')?.textContent).toBe(readerTitle);
+      expect(firstHeading.hidden).toBe(true);
+      expect(laterHeading.hidden).toBe(false);
+      expect(host.textContent).toContain('The original paragraph remains visible.');
+
+      await click('.disclosure-button');
+      expect(firstHeading.hidden).toBe(false);
+      expect(laterHeading.hidden).toBe(false);
+      await click('.disclosure-button');
+      expect(firstHeading.hidden).toBe(true);
+
+      await click('button[aria-label="More article actions"]');
+      const original = [...host.querySelectorAll('button')].find(button => button.textContent?.includes('View original text'))!;
+      await act(async () => original.click());
+      expect(host.querySelector('.reading-column h1')?.textContent).toBe(sourceTitle);
+      expect(firstHeading.hidden).toBe(false);
+      expect(laterHeading.hidden).toBe(false);
+    } finally {
+      detail.originalTitle = savedTitle;
+      detail.title = savedReaderTitle;
+      detail.document.blocks = savedBlocks;
+      detail.cleanup = savedCleanup;
+    }
+  });
+
   for (const width of [320, 390, 1280]) it(`keeps library controls and article footer usable at ${width}px`, async () => {
     const requests = await mount(width);
     expect(host.textContent).toContain('Articles'); expect(host.textContent).toContain('A useful article'); expect(host.textContent).not.toContain('An archived piece');

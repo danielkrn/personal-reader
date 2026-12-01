@@ -2,6 +2,7 @@ import { describe, expect, it, vi } from 'vitest';
 import type { JobLease } from '../../src/shared/contracts.ts';
 import type { ArticleModelInput } from '../../src/shared/analysis.ts';
 import { runResponsesCleanup } from '../../src/processor/responses.ts';
+import { CLEANUP_PROMPT_HASH } from '../../src/shared/reader-policy.ts';
 
 const input: ArticleModelInput = { articleId: 'article-a', revisionId: 'revision-a', stage: 'cleanup', inputHash: 'source-hash', policyVersion: 'policy-v1', policy: { promptHash: 'ca1efb384b21297266d925377a9fcbfd8283a76ba3b555d215e1f3f8e7df6389', categories: [], preferences: [] }, promptVersion: 'cleanup-v1', packetHash: 'packet-hash', model: 'unselected',
   metadata: { title: 'Title' }, document: { blocks: [{ id: 'p1', type: 'paragraph', text: 'Useful story.' }] } };
@@ -66,5 +67,35 @@ describe('stateless Responses cleanup adapter', () => {
     });
     await expect(runResponsesCleanup(manyBlocks, lease, { apiKey: 'operator-key', model: 'model', fetcher: fetcher as unknown as typeof fetch, signal: controller.signal })).rejects.toBe('lease_lost');
     expect(fetcher).toHaveBeenCalledOnce();
+  });
+
+  it('requires the v2 title field and keeps the first full-article title decision across chunks', async () => {
+    const v2: ArticleModelInput = { ...input, promptVersion: 'cleanup-v2', policyVersion: 'reader-policy-v2', policy: { ...input.policy, promptHash: 'da2af22c2253f7361e87158bfb14bc241000268ac2dc43ea7c1297d927d77647' }, metadata: { title: 'HOLY F*CK, try my course and follow me' }, document: { blocks: [
+      { id: 'p1', type: 'paragraph', text: 'A'.repeat(25_000) }, { id: 'p2', type: 'paragraph', text: 'B'.repeat(25_000) },
+    ] } };
+    let call = 0;
+    const fetcher = vi.fn(async (_url: string | URL | Request, init?: RequestInit) => {
+      const body = JSON.parse(String(init?.body));
+      expect(body.text.format.schema.required).toContain('readerTitle');
+      expect(body.text.format.schema.properties.readerTitle).toMatchObject({ type: ['string', 'null'], maxLength: 120 });
+      expect(body.instructions).toContain(call === 0 ? 'Set readerTitle for this full article' : 'Set readerTitle to null; only the first chunk may decide');
+      const readerTitle = call++ === 0 ? 'Concise article title' : 'A later partial chunk title';
+      return Response.json({ status: 'completed', output: [{ type: 'message', content: [{ type: 'output_text', text: JSON.stringify({ decisions: [], assessments: [], categorySuggestions: [], topicSuggestions: [], readerTitle }) }] }] });
+    });
+    const result = await runResponsesCleanup(v2, lease, { apiKey: 'operator-key', model: 'owner-selected-model', fetcher: fetcher as unknown as typeof fetch });
+    expect(fetcher).toHaveBeenCalledTimes(2);
+    expect(result.result.readerTitle).toBe('Concise article title');
+  });
+
+  it('uses the v3 title schema and frozen title policy', async () => {
+    const v3: ArticleModelInput = { ...input, promptVersion: 'cleanup-v3', policyVersion: 'reader-policy-v3', policy: { ...input.policy, promptHash: CLEANUP_PROMPT_HASH } };
+    const fetcher = vi.fn(async (_url: string | URL | Request, init?: RequestInit) => {
+      const body = JSON.parse(String(init?.body));
+      expect(body.text.format.schema.required).toContain('readerTitle');
+      expect(body.instructions).toContain('Set readerTitle for this full article');
+      return Response.json({ status: 'completed', output: [{ type: 'message', content: [{ type: 'output_text', text: JSON.stringify({ decisions: [], assessments: [], categorySuggestions: [], topicSuggestions: [], readerTitle: '12 free open-source skills for Atlas 3.2' }) }] }] });
+    });
+    const result = await runResponsesCleanup(v3, lease, { apiKey: 'operator-key', model: 'owner-selected-model', fetcher: fetcher as unknown as typeof fetch });
+    expect(result.result.readerTitle).toBe('12 free open-source skills for Atlas 3.2');
   });
 });

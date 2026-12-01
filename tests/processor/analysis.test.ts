@@ -42,6 +42,38 @@ describe('cleanup output validation', () => {
     expect(result.decisions[0].hide).toBe(false);
   });
 
+  it('requires and validates nullable v2/v3 reader titles while v1 results remain readable', () => {
+    const v2 = { ...input, promptVersion: 'cleanup-v2' };
+    const v3 = { ...input, promptVersion: 'cleanup-v3' };
+    expect(validateAnalysis(input, { decisions: [], assessments: [], categorySuggestions: [], topicSuggestions: [] }).readerTitle).toBeNull();
+    expect(validateAnalysis(v2, { decisions: [], assessments: [], categorySuggestions: [], topicSuggestions: [], readerTitle: null }).readerTitle).toBeNull();
+    expect(validateAnalysis(v2, { decisions: [], assessments: [], categorySuggestions: [], topicSuggestions: [], readerTitle: 'Useful concise title' }).readerTitle).toBe('Useful concise title');
+    expect(validateAnalysis(v3, { decisions: [], assessments: [], categorySuggestions: [], topicSuggestions: [], readerTitle: 'Useful concise title' }).readerTitle).toBe('Useful concise title');
+    expect(() => validateAnalysis(v2, { decisions: [], assessments: [], categorySuggestions: [], topicSuggestions: [] })).toThrow('analysis_invalid');
+    expect(validateAnalysis(v3, { decisions: [], assessments: [], categorySuggestions: [], topicSuggestions: [], readerTitle: '😀'.repeat(120) }).readerTitle).toBe('😀'.repeat(120));
+    for (const readerTitle of ['', ' title ', 'line one\nline two', 'x'.repeat(121), '😀'.repeat(121), 'bad\u0001title']) {
+      expect(() => validateAnalysis(v3, { decisions: [], assessments: [], categorySuggestions: [], topicSuggestions: [], readerTitle })).toThrow('analysis_invalid');
+    }
+  });
+
+  it('restores only an exact source-title author segment to v3 reader titles', () => {
+    const v3: ArticleModelInput = { ...input, promptVersion: 'cleanup-v3', metadata: { title: 'Source title | Dr. bart Jaworski · 29 comments', author: 'Dr. Bart Jaworski' } };
+    const output = { decisions: [], assessments: [], categorySuggestions: [], topicSuggestions: [], readerTitle: 'AI terms every product manager should know' };
+    const result = validateAnalysis(v3, output);
+    expect(result.readerTitle).toBe('AI terms every product manager should know | Dr. bart Jaworski');
+
+    const repeated = validateAnalysis(v3, { ...output, readerTitle: result.readerTitle });
+    expect(repeated.readerTitle).toBe(result.readerTitle);
+    expect(validateAnalysis(v3, { ...output, readerTitle: 'AI terms every product manager should know | Dr bart Jaworski' }).readerTitle).toBe('AI terms every product manager should know | Dr bart Jaworski');
+    expect(validateAnalysis({ ...v3, metadata: { ...v3.metadata, title: 'Source title without author suffix' } }, output).readerTitle).toBe(output.readerTitle);
+    expect(validateAnalysis({ ...v3, promptVersion: 'cleanup-v2' }, output).readerTitle).toBe(output.readerTitle);
+    expect(validateAnalysis(v3, { ...output, readerTitle: 'AI terms | Dr. Bart Jaworski' }).readerTitle).toBe('AI terms | Dr. Bart Jaworski');
+
+    const longTitle = 'x'.repeat(110);
+    expect(validateAnalysis(v3, { ...output, readerTitle: longTitle }).readerTitle).toBe(longTitle);
+    expect(validateAnalysis({ ...v3, metadata: { ...v3.metadata, author: 'Dr. Bart\nJaworski' } }, output).readerTitle).toBe(output.readerTitle);
+  });
+
   it('keeps text visible when overlapping chunk decisions disagree', () => {
     const result = validateAnalysis(input, { decisions: [
       { blockId: 'p1', hide: true, reason: 'promotion', confidence: 0.99, chunkId: 'c1' },

@@ -1,6 +1,8 @@
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
-import { claimJob, completeJob, failJob, handleProcessorRoute, heartbeatJob, readJobInput, readLeasedArticle, requestFactCheck } from '../../src/api/jobs.ts';
+import { claimJob, completeJob, failJob, handleProcessorRoute, heartbeatJob, readJobInput, readLeasedArticle, requestCleanup, requestFactCheck } from '../../src/api/jobs.ts';
 import { baseEnv } from './sqlite-d1.ts';
+import { createApp } from '../../src/api/index.ts';
+import { CLEANUP_PROMPT_VERSION } from '../../src/shared/reader-policy.ts';
 
 describe('durable jobs', () => {
   let env: ReturnType<typeof baseEnv>;
@@ -73,6 +75,52 @@ describe('durable jobs', () => {
     const authorized = await handleProcessorRoute(new Request('https://reader.test/api/processor/claim', { method: 'POST', headers: { authorization: 'Bearer processor-secret', 'content-type': 'application/json' }, body: JSON.stringify({ stages: [] }) }), env, '/api/processor/claim');
     expect(authorized.status).toBe(200);
     expect(await authorized.json()).toBeNull();
+  });
+
+  it('limits legacy processor claims to cleanup-v1 and filters unsupported jobs before choosing a supported one', async () => {
+    await setupAnalysisJob();
+    await env.DB.prepare(`INSERT INTO jobs (id, article_id, revision_id, stage, status, input_hash, policy_snapshot_json, created_at)
+      VALUES ('cleanup-v2-job', 'article-a', 'version-a', 'cleanup', 'queued', 'hash-a',
+        '{"version":"reader-policy-v2","promptVersion":"cleanup-v2","promptHash":"hash-v2","categories":[],"preferences":[]}', '2026-11-02T00:00:00Z')`).run();
+    const modern = await claimJob(env, new Date('2026-11-03T00:00:00Z'), 'modern-cleanup-lease-123456', ['cleanup'], ['cleanup-v2']);
+    expect(modern?.id).toBe('cleanup-v2-job');
+
+    const oldEnv = { ...env, DB: baseEnv().DB };
+    try {
+      await oldEnv.DB.prepare("INSERT INTO captures (id, captured_at) VALUES ('old-capture', '2026-11-01T00:00:00Z')").run();
+      await oldEnv.DB.prepare("INSERT INTO articles (id, captured_at) VALUES ('old-article', '2026-11-01T00:00:00Z')").run();
+      await oldEnv.DB.prepare(`INSERT INTO article_versions (id, article_id, capture_id, revision, title, source_name, source_url, document_json, document_object_key, metadata_json, input_hash)
+        VALUES ('old-version', 'old-article', 'old-capture', 1, 'Old', 'Source', 'https://example.test/old', '{"blocks":[]}', 'doc/old', '{}', 'old-hash')`).run();
+      await oldEnv.DB.prepare("UPDATE articles SET current_version_id='old-version' WHERE id='old-article'").run();
+      await oldEnv.DB.prepare(`INSERT INTO jobs (id, article_id, capture_id, revision_id, stage, status, input_hash, policy_snapshot_json)
+        VALUES ('old-v2-only', 'old-article', 'old-capture', 'old-version', 'cleanup', 'queued', 'old-hash',
+        '{"version":"reader-policy-v2","promptVersion":"cleanup-v2","promptHash":"hash","categories":[],"preferences":[]}')`).run();
+      const request = new Request('https://reader.test/api/processor/claim', { method: 'POST', headers: { authorization: 'Bearer processor-secret', 'content-type': 'application/json' }, body: JSON.stringify({ stages: ['cleanup'] }) });
+      expect(await (await handleProcessorRoute(request, oldEnv, '/api/processor/claim', new Date('2026-11-03T00:00:00Z'))).json()).toBeNull();
+      const invalid = new Request('https://reader.test/api/processor/claim', { method: 'POST', headers: { authorization: 'Bearer processor-secret', 'content-type': 'application/json' }, body: JSON.stringify({ supportedCleanupPromptVersions: ['cleanup-v99'] }) });
+      expect((await handleProcessorRoute(invalid, oldEnv, '/api/processor/claim')).status).toBe(400);
+    } finally { oldEnv.DB.close(); }
+  });
+
+  it('queues owner-requested cleanup idempotently and blocks articles pending deletion', async () => {
+    const oldLease = await setupAnalysisJob();
+    const oldSnapshot = await env.DB.prepare('SELECT policy_snapshot_json FROM jobs WHERE id=?').bind(oldLease!.id).first<{policy_snapshot_json:string}>();
+    const ownerApp = createApp(async () => null);
+    const crossOrigin = await ownerApp.fetch(new Request('https://reader.test/api/articles/article-a/cleanup', { method: 'POST', headers: { origin: 'https://attacker.test' } }), env);
+    expect(crossOrigin.status).toBe(403);
+    const ownerRequest = await ownerApp.fetch(new Request('https://reader.test/api/articles/article-a/cleanup', { method: 'POST', headers: { origin: 'https://reader.test' } }), env);
+    expect(ownerRequest.status).toBe(202);
+    expect(await requestCleanup(env, 'article-a', new Date('2026-11-03T00:00:00Z'))).toBe('already_active');
+    expect(await requestCleanup(env, 'article-a', new Date('2026-11-03T00:01:00Z'))).toBe('already_active');
+    const row = await env.DB.prepare("SELECT status, policy_snapshot_json FROM jobs WHERE stage='cleanup' AND status='queued'").first<{status:string;policy_snapshot_json:string}>();
+    expect(row?.status).toBe('queued');
+    expect(JSON.parse(row!.policy_snapshot_json).promptVersion).toBe(CLEANUP_PROMPT_VERSION);
+    const superseded = await env.DB.prepare('SELECT status, error_code, lease_token, policy_snapshot_json FROM jobs WHERE id=?').bind(oldLease!.id).first<{status:string;error_code:string;lease_token:string|null;policy_snapshot_json:string}>();
+    expect(superseded).toMatchObject({ status: 'failed', error_code: 'cleanup_superseded_policy', lease_token: null, policy_snapshot_json: oldSnapshot!.policy_snapshot_json });
+    expect(await completeJob(env, oldLease!.id, { leaseToken: oldLease!.leaseToken, revisionId: oldLease!.revisionId!, inputHash: oldLease!.inputHash!, runId: 'stale-cleanup', result: { readerTitle: 'must not publish' } })).toBe(false);
+    expect((await env.DB.prepare("SELECT current_version_id, bookmarked FROM articles WHERE id='article-a'").first<{current_version_id:string;bookmarked:number}>())).toMatchObject({ current_version_id: 'version-a', bookmarked: 0 });
+    await env.DB.prepare("INSERT INTO article_deletions(article_id,started_at,state) VALUES('article-a','2026-11-03T00:02:00Z','pending')").run();
+    expect(await requestCleanup(env, 'article-a', new Date('2026-11-03T00:03:00Z'))).toBe('deleting');
   });
 
   it('does not include the archived raw Telegram update in processor input', async () => {

@@ -15,7 +15,7 @@ export function createCleanupHandler(client: ProcessorClient, diagnostics?: Diag
     try { document = JSON.parse(leased.documentJson) as ArticleDocument; } catch { throw new Error('invalid_article_document'); }
     const policy: ReaderPolicy = { version: lease.policySnapshot.version, promptVersion: lease.policySnapshot.promptVersion,
       promptHash: lease.policySnapshot.promptHash, categories: lease.policySnapshot.categories, preferences: lease.policySnapshot.preferences };
-    const input = buildArticleInput(lease, document, policy, { title: leased.title, sourceName: leased.sourceName,
+    const input = buildArticleInput(lease, document, policy, { title: leased.title, generatedTitle: leased.generatedTitle ?? false, sourceName: leased.sourceName,
       author: leased.author, publishedAt: leased.publishedAt, sourceUrl: leased.sourceUrl });
     const result = await runCleanup(input, lease, signal, async (notice) => {
       await diagnostics?.record({ stage: 'cleanup', kind: notice.kind, severity: notice.severity, code: diagnosticCode(notice.code), jobId: lease.id,
@@ -26,7 +26,7 @@ export function createCleanupHandler(client: ProcessorClient, diagnostics?: Diag
     });
     console.log(`${new Date().toISOString()} cleanup_completed articleId=${lease.articleId} runId=${result.runId}`);
     return { revisionId: result.revisionId, inputHash: result.inputHash, runId: result.runId,
-      result: { decisions: result.result.decisions, categorySuggestions: result.result.categorySuggestions, topicSuggestions: result.result.topicSuggestions, retainedReasons: result.result.retainedReasons },
+      result: { ...(lease.policySnapshot.promptVersion !== 'cleanup-v1' ? { readerTitle: result.result.readerTitle } : {}), decisions: result.result.decisions, categorySuggestions: result.result.categorySuggestions, topicSuggestions: result.result.topicSuggestions, retainedReasons: result.result.retainedReasons },
       assessments: result.result.assessments, provenance: result.provenance };
   };
 }

@@ -11,11 +11,11 @@ export interface ArticleModelInput {
   promptVersion: string;
   packetHash: string;
   model: string;
-  metadata?: { title?: string; sourceName?: string; author?: string | null; publishedAt?: string | null; sourceUrl?: string | null };
+  metadata?: { title?: string; generatedTitle?: boolean; sourceName?: string; author?: string | null; publishedAt?: string | null; sourceUrl?: string | null };
   document: ArticleDocument;
 }
 export interface CleanupDecision { blockId: string; hide: boolean; reason: string; confidence: number; quote?: string; chunkId?: string }
-export interface ValidatedAnalysis { decisions: CleanupDecision[]; assessments: { kind: 'promotional'; reason: string; signals: string[] }[]; categorySuggestions: string[]; topicSuggestions: string[]; retainedReasons: string[] }
+export interface ValidatedAnalysis { readerTitle: string | null; decisions: CleanupDecision[]; assessments: { kind: 'promotional'; reason: string; signals: string[] }[]; categorySuggestions: string[]; topicSuggestions: string[]; retainedReasons: string[] }
 
 export type FactLabel = 'contradicted' | 'disputed' | 'unverified';
 export interface FactEvidence { requestedUrl: string; finalUrl: string | null; title: string; quote: string; retrievalStatus: 'matched' | 'unavailable' | 'mismatch'; retrievedAt: string }
@@ -32,14 +32,35 @@ export function exactQuoteCount(text: string, quote: string): number {
 
 const invalid = () => new Error('analysis_invalid');
 const object = (value: unknown): value is Record<string, unknown> => !!value && typeof value === 'object' && !Array.isArray(value);
+const invalidTitleControls = /[\u0000-\u001f\u007f-\u009f\u2028\u2029]/;
+
+/** Restore only an explicit author segment already present in the immutable source title. */
+function preserveSourceTitleAttribution(input: ArticleModelInput, title: string | null): string | null {
+  if (input.promptVersion !== 'cleanup-v3' || title === null) return title;
+  const sourceTitle = input.metadata?.title;
+  const author = input.metadata?.author;
+  if (!sourceTitle || !author || author.trim() !== author || invalidTitleControls.test(author)) return title;
+  const attribution = [...sourceTitle.matchAll(/([|·])([^|·]+)/g)]
+    .map((match) => ({ separator: match[1], text: match[2].trim() }))
+    .find((segment) => segment.text.toLocaleLowerCase() === author.toLocaleLowerCase());
+  if (!attribution) return title;
+  const normalizeAuthor = (value: string) => value.normalize('NFKC').toLocaleLowerCase().replace(/\./g, '').replace(/\s+/g, ' ').trim();
+  if (normalizeAuthor(title).includes(normalizeAuthor(attribution.text))) return title;
+  const completed = `${title} ${attribution.separator} ${attribution.text}`;
+  return Array.from(completed).length <= 120 && !invalidTitleControls.test(completed) ? completed : title;
+}
 
 /** Fail closed on envelope drift and schema changes. Ambiguous content decisions become visible. */
 export function validateAnalysis(input: ArticleModelInput, output: unknown, lease?: JobLease): ValidatedAnalysis {
   if (lease && (lease.stage !== 'cleanup' || lease.articleId !== input.articleId || lease.revisionId !== input.revisionId || lease.inputHash !== input.inputHash)) throw new Error('analysis_envelope_mismatch');
-  const requiredFields = ['decisions', 'assessments', 'categorySuggestions', 'topicSuggestions'];
+  const legacyPrompt = input.promptVersion === 'cleanup-v1';
+  const requiredFields = ['decisions', 'assessments', 'categorySuggestions', 'topicSuggestions', ...(legacyPrompt ? [] : ['readerTitle'])];
   if (!object(output) || Object.keys(output).length !== requiredFields.length || requiredFields.some((key) => !Object.hasOwn(output, key)) ||
     Object.keys(output).some((key) => !requiredFields.includes(key)) || !Array.isArray(output.decisions) || !Array.isArray(output.assessments) ||
     !Array.isArray(output.categorySuggestions) || !Array.isArray(output.topicSuggestions)) throw invalid();
+  const rawReaderTitle = legacyPrompt ? null : output.readerTitle;
+  if (!legacyPrompt && rawReaderTitle !== null && (typeof rawReaderTitle !== 'string' || Array.from(rawReaderTitle).length < 1 || Array.from(rawReaderTitle).length > 120 || rawReaderTitle.trim() !== rawReaderTitle || invalidTitleControls.test(rawReaderTitle))) throw invalid();
+  const readerTitle = preserveSourceTitleAttribution(input, rawReaderTitle as string | null);
   const blocks = new Map(input.document.blocks.map((block) => [block.id, block]));
   const proposed: CleanupDecision[] = [];
   const retainedReasons: string[] = [];
@@ -76,5 +97,5 @@ export function validateAnalysis(input: ArticleModelInput, output: unknown, leas
   const topicSuggestions = output.topicSuggestions;
   if (!Array.isArray(categorySuggestions) || categorySuggestions.length > 20 || !categorySuggestions.every((name) => typeof name === 'string' && input.policy.categories.includes(name))) throw invalid();
   if (!Array.isArray(topicSuggestions) || topicSuggestions.length > 50 || !topicSuggestions.every((name) => typeof name === 'string' && name.trim().length > 0 && name.length <= 120)) throw invalid();
-  return { decisions, assessments, categorySuggestions: [...new Set(categorySuggestions as string[])], topicSuggestions: [...new Set(topicSuggestions as string[])], retainedReasons };
+  return { readerTitle: readerTitle as string | null, decisions, assessments, categorySuggestions: [...new Set(categorySuggestions as string[])], topicSuggestions: [...new Set(topicSuggestions as string[])], retainedReasons };
 }

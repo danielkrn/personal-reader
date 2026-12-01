@@ -7,6 +7,7 @@ import type { ArticleModelInput } from '../shared/analysis.ts';
 import { validateAnalysis } from '../shared/analysis.ts';
 import type { JobLease } from '../shared/contracts.ts';
 import { runResponsesCleanup } from './responses.ts';
+import { readCleanupPrompt } from './cleanup-prompt.ts';
 
 export interface CleanupResult {
   revisionId: string; inputHash: string; runId: string; result: ReturnType<typeof validateAnalysis>;
@@ -14,12 +15,17 @@ export interface CleanupResult {
 }
 export interface CodexPreflight { ready: boolean; reason: string; version?: string; executable?: string; checks?: { requirement: string; status: 'supported' | 'unsupported' | 'unverified'; evidence: string }[] }
 const MAX_JOB_MS = 10 * 60_000;
-const schema = { type: 'object', additionalProperties: false, required: ['decisions', 'assessments', 'categorySuggestions', 'topicSuggestions'], properties: {
+function schemaForPromptVersion(promptVersion: string) {
+  if (promptVersion !== 'cleanup-v1' && promptVersion !== 'cleanup-v2' && promptVersion !== 'cleanup-v3') throw new Error('cleanup_policy_snapshot_unavailable');
+  const hasReaderTitle = promptVersion !== 'cleanup-v1';
+  return { type: 'object', additionalProperties: false, required: ['decisions', 'assessments', 'categorySuggestions', 'topicSuggestions', ...(hasReaderTitle ? ['readerTitle'] : [])], properties: {
+  ...(hasReaderTitle ? { readerTitle: { type: ['string', 'null'], maxLength: 120 } } : {}),
   decisions: { type: 'array', items: { type: 'object', additionalProperties: false, required: ['blockId', 'hide', 'reason', 'confidence', 'quote', 'chunkId'], properties: {
     blockId: { type: 'string' }, hide: { type: 'boolean' }, reason: { type: 'string', maxLength: 240 }, confidence: { type: 'number', minimum: 0, maximum: 1 }, quote: { type: ['string', 'null'] }, chunkId: { type: ['string', 'null'] },
-  } } }, assessments: { type: 'array', items: { type: 'object', additionalProperties: false, required: ['kind', 'reason', 'signals'], properties: { kind: { type: 'string', enum: ['promotional'] }, reason: { type: 'string', maxLength: 500 }, signals: { type: 'array', maxItems: 10, items: { type: 'string', maxLength: 160 } } } } },
+} } }, assessments: { type: 'array', items: { type: 'object', additionalProperties: false, required: ['kind', 'reason', 'signals'], properties: { kind: { type: 'string', enum: ['promotional'] }, reason: { type: 'string', maxLength: 500 }, signals: { type: 'array', maxItems: 10, items: { type: 'string', maxLength: 160 } } } } },
   categorySuggestions: { type: 'array', maxItems: 20, items: { type: 'string' } }, topicSuggestions: { type: 'array', maxItems: 50, items: { type: 'string', maxLength: 120 } },
 } };
+}
 
 function normalizeCodexOutput(output: unknown): unknown {
   if (!output || typeof output !== 'object' || Array.isArray(output)) return output;
@@ -268,7 +274,7 @@ export function invokeFresh(input: ArticleModelInput, prompt: string, signal?: A
       if (signal?.aborted) throw new Error('cleanup_aborted');
       const schemaPath = join(dir, 'output-schema.json');
       const outputPath = join(dir, 'final-message.json');
-      await writeFile(schemaPath, JSON.stringify(schema), { mode: 0o600, flag: 'wx' });
+      await writeFile(schemaPath, JSON.stringify(schemaForPromptVersion(input.promptVersion)), { mode: 0o600, flag: 'wx' });
       if (signal?.aborted) throw new Error('cleanup_aborted');
       const childEnv: NodeJS.ProcessEnv = { PATH: process.env.PATH ?? '/usr/bin:/bin', HOME: dir, CODEX_HOME: readerHome, TMPDIR: process.env.TMPDIR ?? tmpdir(), ...safeNetworkEnvironment() };
       const args = [...buildCodexExecArgs(input, schemaPath, dir)];
@@ -360,7 +366,7 @@ export async function runCleanup(input: ArticleModelInput, lease?: JobLease, sig
   if (!selectedModel) throw new Error('cleanup_model_selection_required');
   const capability = await preflightCodex();
   if (!capability.ready) throw new Error(`cleanup_paused:${capability.reason}`);
-  const prompt = await readFile(new URL('../../prompts/cleanup.md', import.meta.url), 'utf8');
+  const prompt = await readCleanupPrompt(input.promptVersion);
   if (createHash('sha256').update(prompt).digest('hex') !== input.policy.promptHash) throw new Error('cleanup_policy_snapshot_unavailable');
   await onRunNotice?.({ runId, kind: 'model_run_started', severity: 'info', code: 'model_run_started', model: selectedModel, backend: 'codex' });
   let raw: { output: string; usage?: CodexUsage };

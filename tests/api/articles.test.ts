@@ -113,6 +113,42 @@ describe('article API', () => {
     } finally { env.DB.close(); }
   });
 
+  it('projects current generated reader titles, preserves legacy decisions, resets on explicit null, and searches mixed title/body terms', async () => {
+    const env = baseEnv();
+    try {
+      await env.DB.prepare("INSERT INTO captures (id, captured_at) VALUES ('capture-title', '2026-11-30T00:00:00Z')").run();
+      await env.DB.prepare("INSERT INTO articles (id, captured_at) VALUES ('article-title', '2026-11-30T00:00:00Z')").run();
+      await env.DB.prepare(`INSERT INTO article_versions (id, article_id, capture_id, revision, title, source_name, source_url, document_json, document_object_key, metadata_json, input_hash)
+        VALUES ('revision-title', 'article-title', 'capture-title', 1, 'Original source heading', 'Source', 'https://example.test/title', '{"blocks":[{"id":"p1","type":"paragraph","text":"Body contains glacier."}]}', 'doc/title', '{}', 'hash-title')`).run();
+      await env.DB.prepare("UPDATE articles SET current_version_id = 'revision-title' WHERE id = 'article-title'").run();
+      await env.DB.prepare(`INSERT INTO analysis_runs (id, revision_id, stage, status, input_hash, provenance_json, result_json, assessments_json, created_at)
+        VALUES ('cleanup-title-v2', 'revision-title', 'cleanup', 'accepted', 'hash-title', '{"promptVersion":"cleanup-v2"}', '{"readerTitle":"Mistral 50%_off Field Notes","decisions":[]}', '[]', '2026-11-30T01:00:00Z')`).run();
+      const current = await getArticle(env.DB, 'article-title');
+      expect(current?.title).toBe('Mistral 50%_off Field Notes');
+      expect(current?.originalTitle).toBe('Original source heading');
+      expect(current?.cleanup?.readerTitle).toBe('Mistral 50%_off Field Notes');
+      expect((await listArticles(env.DB, false, 'mistral glacier')).map(item => item.id)).toEqual(['article-title']);
+      expect((await listArticles(env.DB, false, 'mistral')).map(item => item.id)).toEqual(['article-title']);
+      expect((await listArticles(env.DB, false, '50%_off')).map(item => item.id)).toEqual(['article-title']);
+      expect(await listArticles(env.DB, false, 'x'.repeat(600))).toEqual([]);
+
+      await env.DB.prepare(`INSERT INTO analysis_runs (id, revision_id, stage, status, input_hash, provenance_json, result_json, assessments_json, created_at)
+        VALUES ('cleanup-title-invalid', 'revision-title', 'cleanup', 'accepted', 'hash-title', '{"promptVersion":"cleanup-v2"}', '{"readerTitle":"bad\u0085title","decisions":[]}', '[]', '2026-11-30T01:30:00Z')`).run();
+      expect((await getArticle(env.DB, 'article-title'))?.title).toBe('Mistral 50%_off Field Notes');
+
+      await env.DB.prepare(`INSERT INTO analysis_runs (id, revision_id, stage, status, input_hash, provenance_json, result_json, assessments_json, created_at)
+        VALUES ('cleanup-title-v1-late', 'revision-title', 'cleanup', 'accepted', 'hash-title', '{"promptVersion":"cleanup-v1"}', '{"decisions":[]}', '[]', '2026-11-30T02:00:00Z')`).run();
+      expect((await getArticle(env.DB, 'article-title'))?.title).toBe('Mistral 50%_off Field Notes');
+      await env.DB.prepare(`INSERT INTO analysis_runs (id, revision_id, stage, status, input_hash, provenance_json, result_json, assessments_json, created_at)
+        VALUES ('cleanup-title-reset', 'revision-title', 'cleanup', 'accepted', 'hash-title', '{"promptVersion":"cleanup-v2"}', '{"readerTitle":null,"decisions":[]}', '[]', '2026-11-30T03:00:00Z')`).run();
+      expect((await getArticle(env.DB, 'article-title'))?.title).toBe('Original source heading');
+      expect(await listArticles(env.DB, false, 'mistral')).toEqual([]);
+      await env.DB.prepare(`INSERT INTO analysis_runs (id, revision_id, stage, status, input_hash, provenance_json, result_json, assessments_json, created_at)
+        VALUES ('cleanup-title-wrong-hash', 'revision-title', 'cleanup', 'accepted', 'old-hash', '{"promptVersion":"cleanup-v2"}', '{"readerTitle":"Wrong revision name"}', '[]', '2026-11-30T04:00:00Z')`).run();
+      expect((await getArticle(env.DB, 'article-title'))?.title).toBe('Original source heading');
+    } finally { env.DB.close(); }
+  });
+
   it('uses the derived FTS index, excludes archived matches, and labels accepted hidden-text matches', async () => {
     const env = baseEnv();
     try {

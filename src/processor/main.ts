@@ -1,10 +1,11 @@
 import type { JobLease } from '../shared/contracts.ts';
 import type { DiagnosticDraft, DiagnosticSink } from './diagnostic-log.ts';
+import { SUPPORTED_CLEANUP_PROMPT_VERSIONS } from '../shared/reader-policy.ts';
 
 export type JobResult = { revisionId: string; inputHash: string; runId: string; result: unknown; assessments?: unknown[]; provenance?: Record<string, unknown>; published?: boolean };
 export type LeasedCaptureInput = { captureId: string; submittedUrl: string | null; capturedAt: string; forwardedText: string | null; mediaJson: string; rawUpdateJson: string };
 export type JobHandler = (lease: JobLease, signal: AbortSignal) => Promise<JobResult>;
-export type LeasedArticleInput = { articleId: string; revisionId: string; inputHash: string; documentJson: string; title: string; sourceName: string; author: string | null; publishedAt: string | null; sourceUrl: string; policySnapshot: NonNullable<JobLease['policySnapshot']> };
+export type LeasedArticleInput = { articleId: string; revisionId: string; inputHash: string; documentJson: string; title: string; generatedTitle?: boolean; sourceName: string; author: string | null; publishedAt: string | null; sourceUrl: string; policySnapshot: NonNullable<JobLease['policySnapshot']> };
 export type ProcessorClient = {
   claim(signal: AbortSignal, stages?: string[]): Promise<JobLease | null>;
   heartbeat(lease: JobLease, signal: AbortSignal): Promise<boolean>;
@@ -68,7 +69,7 @@ export function createHttpProcessorClient(baseUrl: string, token: string, fetche
     return response.json() as Promise<T>;
   }
   return {
-    claim: (signal, stages) => post<JobLease | null>('/api/processor/claim', { stages: stages ?? [] }, signal),
+    claim: (signal, stages) => post<JobLease | null>('/api/processor/claim', { stages: stages ?? [], supportedCleanupPromptVersions: SUPPORTED_CLEANUP_PROMPT_VERSIONS }, signal),
     heartbeat: async (lease, signal) => (await post<{ ok: boolean }>(`/api/processor/jobs/${encodeURIComponent(lease.id)}/heartbeat`, { leaseToken: lease.leaseToken }, signal)).ok,
     complete: async (lease, result, signal) => {
       const accepted = await post<{ ok: boolean }>(`/api/processor/jobs/${encodeURIComponent(lease.id)}/complete`, { ...result, leaseToken: lease.leaseToken }, signal);

@@ -51,6 +51,7 @@ export interface ArticleSummary {
 }
 export interface ArticleDetail extends ArticleSummary {
   currentVersionId: string;
+  originalTitle?: string;
   originalUrl: string | null;
   canonicalUrl: string | null;
   document: ArticleDocument;
@@ -62,7 +63,7 @@ export interface ArticleDetail extends ArticleSummary {
   factCheckEnabled?: boolean;
 }
 
-export interface CleanupProjection { runId: string; revisionId: string; inputHash: string; promptVersion: string; model: string; decisions: { blockId: string; hide: boolean; reason: string; confidence: number; quote?: string }[]; categorySuggestions: string[]; topicSuggestions: string[] }
+export interface CleanupProjection { runId: string; revisionId: string; inputHash: string; promptVersion: string; model: string; readerTitle?: string | null; decisions: { blockId: string; hide: boolean; reason: string; confidence: number; quote?: string }[]; categorySuggestions: string[]; topicSuggestions: string[] }
 
 // D1 row representation is deliberately separate from the public JSON contracts.
 export interface ArticleRow {
@@ -73,6 +74,7 @@ export interface ArticleRow {
 }
 export interface ArticleVersionRow {
   id: string; article_id: string; source_url: string; canonical_url: string | null;
+  input_hash?: string;
   original_url?: string | null;
   title: string; generated_title: number; source_name: string; author: string | null;
   published_at: string | null; reading_minutes: number | null; document_json: string;

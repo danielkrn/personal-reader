@@ -8,6 +8,7 @@ import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { claimJob, handleProcessorRoute } from '../../src/api/jobs.ts';
 import { publishSource, readArticleImage, readSourceObject, readCaptureArchive } from '../../src/api/source.ts';
+import { CLEANUP_PROMPT_VERSION, READER_POLICY_VERSION } from '../../src/shared/reader-policy.ts';
 import { createInitialHandlers } from '../../src/processor/capture.ts';
 import { createCaptureHandler } from '../../src/processor/capture.ts';
 import { createHttpProcessorClient, runSupervisor } from '../../src/processor/main.ts';
@@ -46,7 +47,7 @@ describe('immutable source publication and object retrieval', () => {
     expect(JSON.parse(String(version?.metadata_json))).toMatchObject({ sourceContentType: 'application/json', rawSourceUrl });
     expect((await env.DB.prepare("SELECT stage, status FROM jobs WHERE stage = 'cleanup'").first<{ stage: string; status: string }>())).toEqual({ stage: 'cleanup', status: 'queued' });
     const cleanupPolicy = await env.DB.prepare("SELECT policy_snapshot_json FROM jobs WHERE stage = 'cleanup'").first<{ policy_snapshot_json: string }>();
-    expect(JSON.parse(cleanupPolicy!.policy_snapshot_json)).toMatchObject({ version: 'reader-policy-v1', promptVersion: 'cleanup-v1', promptHash: expect.any(String), categories: [], preferences: [] });
+    expect(JSON.parse(cleanupPolicy!.policy_snapshot_json)).toMatchObject({ version: READER_POLICY_VERSION, promptVersion: CLEANUP_PROMPT_VERSION, promptHash: expect.any(String), categories: [], preferences: [] });
     expect(env.files.size).toBe(4);
     const raw = await readSourceObject(env, 'version-capture-pub', 'raw');
     expect(raw.headers.get('content-type')).toBe('application/octet-stream');
