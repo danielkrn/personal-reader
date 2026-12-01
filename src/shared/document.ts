@@ -13,6 +13,17 @@ export interface ArticleDocument {
   completeness?: 'complete' | 'incomplete';
   warnings?: string[];
   sourceMetadata?: { title: string | null; author: string | null; siteName: string | null; publishedAt: string | null };
+  repository?: RepositorySource;
+}
+
+export interface RepositorySource {
+  kind: 'github';
+  name: string;
+  url: string;
+  submittedUrl?: string;
+  evidenceBlockIds: string[];
+  fallbackBlockIds: string[];
+  imageBlockIds: string[];
 }
 
 export interface SourceLink extends ArticleLink { start: number; end: number }

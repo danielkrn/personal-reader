@@ -63,7 +63,7 @@ export interface ArticleDetail extends ArticleSummary {
   factCheckEnabled?: boolean;
 }
 
-export interface CleanupProjection { runId: string; revisionId: string; inputHash: string; promptVersion: string; model: string; readerTitle?: string | null; decisions: { blockId: string; hide: boolean; reason: string; confidence: number; quote?: string }[]; categorySuggestions: string[]; topicSuggestions: string[] }
+export interface CleanupProjection { runId: string; revisionId: string; inputHash: string; promptVersion: string; model: string; readerTitle?: string | null; repositoryOverview?: import('./analysis.ts').RepositoryOverview | null; decisions: { blockId: string; hide: boolean; reason: string; confidence: number; quote?: string }[]; categorySuggestions: string[]; topicSuggestions: string[] }
 
 // D1 row representation is deliberately separate from the public JSON contracts.
 export interface ArticleRow {

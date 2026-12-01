@@ -16,10 +16,14 @@ export interface CleanupResult {
 export interface CodexPreflight { ready: boolean; reason: string; version?: string; executable?: string; checks?: { requirement: string; status: 'supported' | 'unsupported' | 'unverified'; evidence: string }[] }
 const MAX_JOB_MS = 10 * 60_000;
 function schemaForPromptVersion(promptVersion: string) {
-  if (promptVersion !== 'cleanup-v1' && promptVersion !== 'cleanup-v2' && promptVersion !== 'cleanup-v3') throw new Error('cleanup_policy_snapshot_unavailable');
+  if (promptVersion !== 'cleanup-v1' && promptVersion !== 'cleanup-v2' && promptVersion !== 'cleanup-v3' && promptVersion !== 'cleanup-v4') throw new Error('cleanup_policy_snapshot_unavailable');
   const hasReaderTitle = promptVersion !== 'cleanup-v1';
-  return { type: 'object', additionalProperties: false, required: ['decisions', 'assessments', 'categorySuggestions', 'topicSuggestions', ...(hasReaderTitle ? ['readerTitle'] : [])], properties: {
+  const hasRepositoryOverview = promptVersion === 'cleanup-v4';
+  return { type: 'object', additionalProperties: false, required: ['decisions', 'assessments', 'categorySuggestions', 'topicSuggestions', ...(hasReaderTitle ? ['readerTitle'] : []), ...(hasRepositoryOverview ? ['repositoryOverview'] : [])], properties: {
   ...(hasReaderTitle ? { readerTitle: { type: ['string', 'null'], maxLength: 120 } } : {}),
+  ...(hasRepositoryOverview ? { repositoryOverview: { type: ['object', 'null'], additionalProperties: false, required: ['text', 'sourceBlockIds', 'imageBlockIds'], properties: {
+    text: { type: 'string', minLength: 1, maxLength: 1200 }, sourceBlockIds: { type: 'array', minItems: 1, maxItems: 12, items: { type: 'string' } }, imageBlockIds: { type: 'array', maxItems: 3, items: { type: 'string' } },
+  } } } : {}),
   decisions: { type: 'array', items: { type: 'object', additionalProperties: false, required: ['blockId', 'hide', 'reason', 'confidence', 'quote', 'chunkId'], properties: {
     blockId: { type: 'string' }, hide: { type: 'boolean' }, reason: { type: 'string', maxLength: 240 }, confidence: { type: 'number', minimum: 0, maximum: 1 }, quote: { type: ['string', 'null'] }, chunkId: { type: ['string', 'null'] },
 } } }, assessments: { type: 'array', items: { type: 'object', additionalProperties: false, required: ['kind', 'reason', 'signals'], properties: { kind: { type: 'string', enum: ['promotional'] }, reason: { type: 'string', maxLength: 500 }, signals: { type: 'array', maxItems: 10, items: { type: 'string', maxLength: 160 } } } } },

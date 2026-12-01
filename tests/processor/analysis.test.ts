@@ -74,6 +74,38 @@ describe('cleanup output validation', () => {
     expect(validateAnalysis({ ...v3, metadata: { ...v3.metadata, author: 'Dr. Example\nAuthor' } }, output).readerTitle).toBe(output.readerTitle);
   });
 
+  it('accepts repository overview only when its text and source IDs fit the bounded repository evidence', () => {
+    const repository = { ...input, promptVersion: 'cleanup-v4', metadata: { sourceUrl: 'https://github.com/acme/widget?tab=readme-ov-file' }, document: {
+      blocks: [
+        { id: 'description', type: 'paragraph' as const, text: 'A tool for turning notes into diagrams.' },
+        { id: 'image', type: 'image' as const, objectKey: 'repo.png', alt: 'Diagram', caption: 'Example diagram' },
+        { id: 'unrelated', type: 'paragraph' as const, text: 'Support us!' },
+      ], repository: { kind: 'github' as const, name: 'acme/widget', url: 'https://github.com/acme/widget', evidenceBlockIds: ['description'], fallbackBlockIds: [], imageBlockIds: ['image'] },
+      captureKind: 'fetched_link' as const,
+    } };
+    const payload = { readerTitle: null, decisions: [], assessments: [], categorySuggestions: [], topicSuggestions: [], repositoryOverview: {
+      text: 'Widget turns notes into diagrams.', sourceBlockIds: ['description'], imageBlockIds: ['image'],
+    } };
+    expect(validateAnalysis(repository, payload).repositoryOverview).toEqual(payload.repositoryOverview);
+    for (const bad of [
+      { ...payload, repositoryOverview: { ...payload.repositoryOverview, sourceBlockIds: ['unrelated'] } },
+      { ...payload, repositoryOverview: { ...payload.repositoryOverview, imageBlockIds: ['description'] } },
+      { ...payload, repositoryOverview: { ...payload.repositoryOverview, text: '<p>Widget</p>' } },
+      { ...payload, repositoryOverview: { ...payload.repositoryOverview, text: 'Widget at https://example.test' } },
+      { ...payload, repositoryOverview: { ...payload.repositoryOverview, text: 'Support us: Widget does diagrams.' } },
+      { ...payload, repositoryOverview: { ...payload.repositoryOverview, text: 'Widget is a charting library. Click here to get started today.' } },
+      { ...payload, repositoryOverview: { ...payload.repositoryOverview, text: 'Widget gives teams seamless, world-class charts.' } },
+      { ...payload, repositoryOverview: { ...payload.repositoryOverview, text: 'x'.repeat(1201) } },
+      { ...payload, repositoryOverview: { ...payload.repositoryOverview, sourceBlockIds: ['invented'] } },
+      { ...payload, repositoryOverview: { ...payload.repositoryOverview, sourceBlockIds: ['description', 'description'] } },
+    ]) expect(() => validateAnalysis(repository, bad)).toThrow('analysis_invalid');
+    expect(() => validateAnalysis({ ...repository, metadata: { sourceUrl: 'https://github.com/other/project' } }, payload)).toThrow('analysis_invalid');
+    expect(() => validateAnalysis({ ...repository, metadata: { sourceUrl: 'https://github.com/acme/widget', canonicalUrl: 'https://github.com/other/project' } }, payload)).toThrow('analysis_invalid');
+    const ordinary = { ...repository, document: { blocks: repository.document.blocks.slice(0, 1) }, metadata: { sourceUrl: 'https://example.test/page' } };
+    expect(validateAnalysis(ordinary, { ...payload, repositoryOverview: null }).repositoryOverview).toBeNull();
+    expect(() => validateAnalysis(ordinary, payload)).toThrow('analysis_invalid');
+  });
+
   it('keeps text visible when overlapping chunk decisions disagree', () => {
     const result = validateAnalysis(input, { decisions: [
       { blockId: 'p1', hide: true, reason: 'promotion', confidence: 0.99, chunkId: 'c1' },

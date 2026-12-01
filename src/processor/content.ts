@@ -1,5 +1,6 @@
 import { createRequire } from 'node:module';
 import { JSDOM } from 'jsdom';
+import { isGitHubRepositoryUrl, selectGitHubRepository } from './github.ts';
 
 const require = createRequire(import.meta.url);
 const Readability = require('./vendor/readability/Readability.js') as new (doc: Document, options?: Record<string, unknown>) => { parse(): { content?: string } | null };
@@ -121,6 +122,7 @@ export function isRelevantArticleImage(image: Element): boolean {
 export function selectArticleHtml(rawHtml: string, url: string): string | null {
   const dom = new JSDOM(rawHtml, { url, runScripts: 'outside-only' });
   try {
+    if (isGitHubRepositoryUrl(url)) return selectGitHubRepository(rawHtml, url)?.html ?? null;
     if (isLinkedInSourceUrl(url)) return linkedInPostHtml(dom.window.document, url);
     const source = isXSourceUrl(url) ? xPostRoot(dom.window.document, url) : dom.window.document.querySelector('article, main, [role="main"]');
     if (isXSourceUrl(url) && !source) return null;

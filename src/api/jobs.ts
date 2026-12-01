@@ -197,7 +197,7 @@ export async function readJobInput(env: Env, jobId: string, token: string, now =
 /** An analysis lease receives only its assigned immutable revision, never another article. */
 export async function readLeasedArticle(env: Env, jobId: string, token: string, now = new Date()): Promise<Record<string, unknown> | null> {
   return env.DB.prepare(`SELECT j.article_id AS articleId, j.revision_id AS revisionId, j.input_hash AS inputHash,
-    v.document_json AS documentJson, v.title, v.generated_title AS generatedTitle, v.source_name AS sourceName, v.author, v.published_at AS publishedAt, v.source_url AS sourceUrl,
+    v.document_json AS documentJson, v.title, v.generated_title AS generatedTitle, v.source_name AS sourceName, v.author, v.published_at AS publishedAt, v.source_url AS sourceUrl, v.canonical_url AS canonicalUrl,
     j.policy_snapshot_json AS policySnapshotJson
     FROM jobs j JOIN articles a ON a.id = j.article_id AND a.current_version_id = j.revision_id
     JOIN article_versions v ON v.id = j.revision_id AND v.article_id = j.article_id AND v.input_hash = j.input_hash

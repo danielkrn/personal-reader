@@ -2,6 +2,7 @@ import { createRequire } from 'node:module';
 import { JSDOM } from 'jsdom';
 import type { ArticleBlock, ArticleDocument, ArticleLink, SourceCapture } from '../shared/contracts.ts';
 import { isLinkedInSourceUrl, isRelevantArticleImage, isXSourceUrl, selectArticleHtml, sourceForImage } from './content.ts';
+import { isGitHubHostUrl, isGitHubRepositoryUrl, selectGitHubRepository, withGitHubRepository } from './github.ts';
 
 type ReadabilityResult = { title?: string; byline?: string | null; siteName?: string | null; publishedTime?: string | null; content?: string } | null;
 type ReadabilityClass = new (doc: Document, options?: Record<string, unknown>) => { parse(): ReadabilityResult };
@@ -102,14 +103,24 @@ export function extractDocument(capture: SourceCapture): ArticleDocument {
   }
   if (!capture.rawHtml || capture.incompleteReason === 'source_blocked' || capture.incompleteReason === 'source_unavailable') return { blocks: [], completeness: 'incomplete', warnings: [capture.incompleteReason ?? 'missing_body'] };
   const url = capture.finalUrl ?? capture.submittedUrl ?? 'https://invalid.local/';
+  const submittedUrl = capture.submittedUrl ?? url;
+  const submittedIsGitHub = isGitHubRepositoryUrl(submittedUrl);
+  const submittedIsGitHubHost = isGitHubHostUrl(submittedUrl);
+  const finalIsGitHubRepository = isGitHubRepositoryUrl(url);
+  const originalGitHubPathUnsupported = submittedIsGitHubHost && !submittedIsGitHub;
+  const redirectedAwayFromGitHub = submittedIsGitHub && !finalIsGitHubRepository;
+  const github = finalIsGitHubRepository && !originalGitHubPathUnsupported
+    ? selectGitHubRepository(capture.rawHtml, url, submittedUrl)
+    : null;
+  if ((originalGitHubPathUnsupported || redirectedAwayFromGitHub || finalIsGitHubRepository) && !github) return { blocks: [], captureKind: 'fetched_link', completeness: 'incomplete', warnings: [capture.incompleteReason ?? 'article_body_not_found'] };
   const dom = new JSDOM(capture.rawHtml, { url, runScripts: 'outside-only' });
   try {
     const doc = dom.window.document;
     const linkedIn = isLinkedInSourceUrl(url);
     const semanticSource = doc.querySelector('article, main, [role="main"]');
-    const originalTitle = linkedIn
+    const originalTitle = github?.name ?? (linkedIn
       ? doc.querySelector('article.main-feed-activity-card h1')?.textContent?.trim() || doc.title || ''
-      : semanticSource?.querySelector('h1')?.textContent?.trim() || doc.querySelector('h1')?.textContent?.trim() || doc.title || '';
+      : semanticSource?.querySelector('h1')?.textContent?.trim() || doc.querySelector('h1')?.textContent?.trim() || doc.title || '');
     const semanticHtml = selectArticleHtml(capture.rawHtml, url);
     if (linkedIn && !semanticHtml) {
       const shell = /sign in|join linkedin|log in to linkedin/i.test(doc.body.textContent ?? '');
@@ -132,7 +143,7 @@ export function extractDocument(capture: SourceCapture): ArticleDocument {
     try {
       const article = semanticHtml ? (articleDom.window.document.body.firstElementChild ?? articleDom.window.document.body) : articleDom.window.document.body;
       const blocks: ArticleBlock[] = []; let sequence = 0;
-      const title = linkedInMetadata?.title || originalTitle || parsed?.title?.trim() || '';
+      const title = github?.name || linkedInMetadata?.title || originalTitle || parsed?.title?.trim() || '';
       if (title) {
         const titleNode = article.querySelector('h1');
         const titleLinks = titleNode ? trimRanges(rangedText(titleNode, url)).links : [];
@@ -267,7 +278,10 @@ export function extractDocument(capture: SourceCapture): ArticleDocument {
       const hasBody = blocks.some((block) => block.type === 'paragraph' || block.type === 'quote' || block.type === 'code' || block.type === 'list');
       const hasImages = blocks.some((block) => block.type === 'image');
       if (!hasBody && !hasImages) return { blocks: [], completeness: 'incomplete', warnings: ['article_body_not_found'] };
-      return { blocks, completeness: capture.incompleteReason ? 'incomplete' : 'complete', ...(capture.incompleteReason ? { warnings: [capture.incompleteReason] } : {}), sourceMetadata: { title: title || null, author: linkedInMetadata?.author ?? parsed?.byline ?? null, siteName: linkedIn ? 'LinkedIn' : parsed?.siteName ?? null, publishedAt: linkedInMetadata?.publishedAt ?? parsed?.publishedTime ?? null } };
+      const document: ArticleDocument = { blocks, captureKind: 'fetched_link', completeness: capture.incompleteReason ? 'incomplete' : 'complete', ...(capture.incompleteReason ? { warnings: [capture.incompleteReason] } : {}), sourceMetadata: github
+        ? { title: github.name, author: github.owner, siteName: 'GitHub', publishedAt: null }
+        : { title: title || null, author: linkedInMetadata?.author ?? parsed?.byline ?? null, siteName: linkedIn ? 'LinkedIn' : parsed?.siteName ?? null, publishedAt: linkedInMetadata?.publishedAt ?? parsed?.publishedTime ?? null } };
+      return github ? withGitHubRepository(document, github) : document;
     } finally { articleDom.window.close(); }
   } finally { dom.window.close(); }
 }

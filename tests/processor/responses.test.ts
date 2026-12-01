@@ -88,7 +88,7 @@ describe('stateless Responses cleanup adapter', () => {
   });
 
   it('uses the v3 title schema and frozen title policy', async () => {
-    const v3: ArticleModelInput = { ...input, promptVersion: 'cleanup-v3', policyVersion: 'reader-policy-v3', policy: { ...input.policy, promptHash: CLEANUP_PROMPT_HASH } };
+    const v3: ArticleModelInput = { ...input, promptVersion: 'cleanup-v3', policyVersion: 'reader-policy-v3', policy: { ...input.policy, promptHash: 'ece06b81cfa591ec23a2367838cccab1d22f1855080df6f0d16dbe3bf0092e53' } };
     const fetcher = vi.fn(async (_url: string | URL | Request, init?: RequestInit) => {
       const body = JSON.parse(String(init?.body));
       expect(body.text.format.schema.required).toContain('readerTitle');
@@ -97,5 +97,29 @@ describe('stateless Responses cleanup adapter', () => {
     });
     const result = await runResponsesCleanup(v3, lease, { apiKey: 'operator-key', model: 'owner-selected-model', fetcher: fetcher as unknown as typeof fetch });
     expect(result.result.readerTitle).toBe('12 free open-source skills for Atlas 3.2');
+  });
+
+  it('sends one complete bounded repository packet with overview schema in a single request', async () => {
+    const repositoryInput: ArticleModelInput = { ...input, policyVersion: 'reader-policy-v4', promptVersion: 'cleanup-v4', policy: { ...input.policy, promptHash: CLEANUP_PROMPT_HASH },
+      metadata: { sourceUrl: 'https://github.com/acme/widget' }, document: { captureKind: 'fetched_link', blocks: [
+        { id: 'readme', type: 'paragraph', text: `Widget converts research notes into diagrams. ${'evidence '.repeat(2_500)}` },
+        { id: 'shot', type: 'image', objectKey: 'image-placeholder', alt: 'Example diagram', caption: 'Example output' },
+      ], repository: { kind: 'github', name: 'acme/widget', url: 'https://github.com/acme/widget', evidenceBlockIds: ['readme'], fallbackBlockIds: [], imageBlockIds: ['shot'] } } };
+    const repositoryLease = { ...lease, inputHash: repositoryInput.inputHash };
+    const overview = { text: 'Widget turns research notes into diagrams.', sourceBlockIds: ['readme'], imageBlockIds: ['shot'] };
+    const fetcher = vi.fn(async (_url: string | URL | Request, init?: RequestInit) => {
+      const body = JSON.parse(String(init?.body));
+      const packet = JSON.parse(body.input);
+      expect(packet.chunkId).toBe('repository-complete');
+      expect(packet.repository).toMatchObject({ name: 'acme/widget', evidenceBlockIds: ['readme'], imageBlockIds: ['shot'] });
+      expect(packet.assignedBlocks.map((block: { id: string }) => block.id)).toEqual(['readme', 'shot']);
+      expect(body.text.format.schema.required).toContain('repositoryOverview');
+      expect(JSON.stringify(body.text.format.schema)).not.toContain('uniqueItems');
+      expect(body.instructions).toContain('Set readerTitle for this full article');
+      return Response.json({ status: 'completed', output: [{ type: 'message', content: [{ type: 'output_text', text: JSON.stringify({ decisions: [], assessments: [], categorySuggestions: [], topicSuggestions: [], readerTitle: null, repositoryOverview: overview }) }] }] });
+    });
+    const result = await runResponsesCleanup(repositoryInput, repositoryLease, { apiKey: 'operator-key', model: 'owner-selected-model', fetcher: fetcher as unknown as typeof fetch });
+    expect(fetcher).toHaveBeenCalledOnce();
+    expect(result.result.repositoryOverview).toEqual(overview);
   });
 });

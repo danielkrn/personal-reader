@@ -5,7 +5,7 @@ import { SUPPORTED_CLEANUP_PROMPT_VERSIONS } from '../shared/reader-policy.ts';
 export type JobResult = { revisionId: string; inputHash: string; runId: string; result: unknown; assessments?: unknown[]; provenance?: Record<string, unknown>; published?: boolean };
 export type LeasedCaptureInput = { captureId: string; submittedUrl: string | null; capturedAt: string; forwardedText: string | null; mediaJson: string; rawUpdateJson: string };
 export type JobHandler = (lease: JobLease, signal: AbortSignal) => Promise<JobResult>;
-export type LeasedArticleInput = { articleId: string; revisionId: string; inputHash: string; documentJson: string; title: string; generatedTitle?: boolean; sourceName: string; author: string | null; publishedAt: string | null; sourceUrl: string; policySnapshot: NonNullable<JobLease['policySnapshot']> };
+export type LeasedArticleInput = { articleId: string; revisionId: string; inputHash: string; documentJson: string; title: string; generatedTitle?: boolean; sourceName: string; author: string | null; publishedAt: string | null; sourceUrl: string; canonicalUrl?: string | null; policySnapshot: NonNullable<JobLease['policySnapshot']> };
 export type ProcessorClient = {
   claim(signal: AbortSignal, stages?: string[]): Promise<JobLease | null>;
   heartbeat(lease: JobLease, signal: AbortSignal): Promise<boolean>;

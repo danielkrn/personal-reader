@@ -1,4 +1,6 @@
 import type { ArticleDetail, ArticlePreferencesPatch, ArticleRow, ArticleSummary, ArticleVersionRow, D1Database } from '../shared/contracts.ts';
+import { isRepositoryDocument } from '../shared/repository.ts';
+import { isRepositoryOverviewTextAllowed } from '../shared/analysis.ts';
 
 type JoinedArticleVersion = ArticleRow & Omit<ArticleVersionRow, 'id' | 'article_id'> & { version_id: string; deletion_pending?: number; reader_title?: string | null };
 type AcceptedAnalysisRow = { id: string; stage: string; input_hash: string; provenance_json: string; result_json: string; assessments_json: string };
@@ -47,6 +49,51 @@ function detail(row: JoinedArticleVersion): ArticleDetail {
     canonicalUrl: row.canonical_url, document: JSON.parse(row.document_json), assessments: [], cleanup: null, factCheck: null };
 }
 
+type RepositoryOverviewRun = Pick<AcceptedAnalysisRow, 'result_json'>;
+type RepositoryProjectionRow = { document_json: string; source_url: string; canonical_url: string | null };
+
+/** Resolve the newest valid overview projection with the same fallback/reset rules used by detail and search. */
+function resolveRepositoryOverview(row: RepositoryProjectionRow, runs: RepositoryOverviewRun[]): import('../shared/analysis.ts').RepositoryOverview | null | undefined {
+  let document: import('../shared/document.ts').ArticleDocument;
+  try { document = JSON.parse(row.document_json) as import('../shared/document.ts').ArticleDocument; } catch { return undefined; }
+  if (!isRepositoryDocument(document, row.source_url, row.canonical_url)) return undefined;
+  for (const candidate of runs) {
+    try {
+      const result = JSON.parse(candidate.result_json) as Record<string, unknown>;
+      if (!Object.hasOwn(result, 'repositoryOverview')) continue;
+      if (result.repositoryOverview === null) return null;
+      const overview = result.repositoryOverview as { text?: unknown; sourceBlockIds?: unknown; imageBlockIds?: unknown };
+      const source = document.repository!;
+      const blockMap = new Map(document.blocks.map((block) => [block.id, block]));
+      if (typeof overview.text !== 'string' || Array.from(overview.text).length < 1 || Array.from(overview.text).length > 1200 || overview.text.trim() !== overview.text || !isRepositoryOverviewTextAllowed(overview.text) ||
+        !Array.isArray(overview.sourceBlockIds) || overview.sourceBlockIds.length < 1 || overview.sourceBlockIds.length > 12 || !Array.isArray(overview.imageBlockIds) || overview.imageBlockIds.length > 3 ||
+        !overview.sourceBlockIds.every((blockId) => typeof blockId === 'string' && source.evidenceBlockIds.includes(blockId) && blockMap.get(blockId)?.type !== 'image') ||
+        !overview.imageBlockIds.every((blockId) => typeof blockId === 'string' && source.imageBlockIds.includes(blockId) && blockMap.get(blockId)?.type === 'image') ||
+        new Set([...overview.sourceBlockIds, ...overview.imageBlockIds]).size !== overview.sourceBlockIds.length + overview.imageBlockIds.length) continue;
+      return { text: overview.text, sourceBlockIds: overview.sourceBlockIds as string[], imageBlockIds: overview.imageBlockIds as string[] };
+    } catch { /* Ignore malformed historical projection data. */ }
+  }
+  return undefined;
+}
+
+type CurrentOverviewRow = { article_id: string; result_json: string };
+async function loadCurrentRepositoryOverviewRuns(db: D1Database, articleIds: string[]): Promise<Map<string, RepositoryOverviewRun[]>> {
+  const grouped = new Map<string, RepositoryOverviewRun[]>();
+  for (let offset = 0; offset < articleIds.length; offset += 50) {
+    const batch = articleIds.slice(offset, offset + 50);
+    if (!batch.length) continue;
+    const placeholders = batch.map(() => '?').join(',');
+    const rows = await db.prepare(`SELECT a.id AS article_id, run.result_json FROM articles a
+      JOIN article_versions v ON v.id = a.current_version_id AND v.article_id = a.id
+      JOIN analysis_runs run ON run.revision_id = v.id AND run.input_hash = v.input_hash
+      WHERE a.id IN (${placeholders}) AND run.stage = 'cleanup' AND run.status = 'accepted'
+        AND json_extract(run.provenance_json, '$.promptVersion') = 'cleanup-v4'
+      ORDER BY a.id, run.created_at DESC, run.id DESC`).bind(...batch).all<CurrentOverviewRow>();
+    for (const row of rows.results) grouped.set(row.article_id, [...(grouped.get(row.article_id) ?? []), { result_json: row.result_json }]);
+  }
+  return grouped;
+}
+
 export async function listArticles(db: D1Database, includeArchived: boolean, query = ''): Promise<ArticleSummary[]> {
   const terms = query.trim().split(/\s+/).filter(Boolean);
   const searchFilters = terms.map((_, index) => {
@@ -59,16 +106,40 @@ export async function listArticles(db: D1Database, includeArchived: boolean, que
     return `(a.id IN (SELECT article_id FROM article_search WHERE article_search MATCH ?) OR EXISTS (
       SELECT 1 FROM analysis_runs ${alias} WHERE ${alias}.id = (${latest})
         AND json_type(${alias}.result_json, '$.readerTitle') = 'text'
-        AND instr(lower(json_extract(${alias}.result_json, '$.readerTitle')), lower(?)) > 0))`;
+        AND instr(lower(json_extract(${alias}.result_json, '$.readerTitle')), lower(?)) > 0) OR EXISTS (
+          SELECT 1 FROM analysis_runs overview_run
+          WHERE overview_run.revision_id = v.id AND overview_run.input_hash = v.input_hash AND overview_run.stage = 'cleanup' AND overview_run.status = 'accepted'
+            AND json_extract(overview_run.provenance_json, '$.promptVersion') = 'cleanup-v4'
+            AND json_type(overview_run.result_json, '$.repositoryOverview.text') = 'text'
+            AND instr(lower(json_extract(overview_run.result_json, '$.repositoryOverview.text')), lower(?)) > 0))`;
   });
   const filters = [includeArchived ? '' : 'a.archived = 0', ...searchFilters].filter(Boolean);
   const clause = filters.length ? ` WHERE ${filters.join(' AND ')}` : '';
-  const docProjection = terms.length ? ', v.document_json, (SELECT run.result_json FROM analysis_runs run WHERE run.revision_id = v.id AND run.input_hash = v.input_hash AND run.stage = \'cleanup\' AND run.status = \'accepted\' ORDER BY run.created_at DESC, run.id DESC LIMIT 1) AS cleanup_json' : '';
-  const result = await db.prepare(`SELECT ${SUMMARY_COLUMNS}${docProjection}
+  const searchProjection = terms.length ? `, ${terms.map((_, index) => `(a.id IN (SELECT article_id FROM article_search WHERE article_search MATCH ?)) AS source_match_${index}`).join(', ')}, v.document_json, v.id AS version_id, v.input_hash, v.source_url, v.canonical_url,
+    (SELECT run.result_json FROM analysis_runs run WHERE run.revision_id = v.id AND run.input_hash = v.input_hash AND run.stage = 'cleanup' AND run.status = 'accepted' ORDER BY run.created_at DESC, run.id DESC LIMIT 1) AS cleanup_json` : '';
+  const result = await db.prepare(`SELECT ${SUMMARY_COLUMNS}${searchProjection}
     FROM articles a JOIN article_versions v ON v.id = a.current_version_id AND v.article_id = a.id${clause} ORDER BY a.manual_order ASC, a.captured_at DESC, a.id ASC`)
-    .bind(...terms.flatMap(term => [`"${term.replaceAll('"', '""')}"`, term]))
-    .all<JoinedArticleVersion & { document_json?: string; cleanup_json: string | null }>();
-  return result.results.map((row) => {
+    .bind(...terms.map((term) => `"${term.replaceAll('"', '""')}"`), ...terms.flatMap(term => [`"${term.replaceAll('"', '""')}"`, term, term]))
+    .all<JoinedArticleVersion & { document_json?: string; version_id?: string; input_hash?: string; source_url?: string; canonical_url?: string | null; cleanup_json: string | null } & Record<string, unknown>>();
+  const searchRows = terms.length ? [] as typeof result.results : result.results;
+  if (terms.length) {
+    const repositoryRows = result.results.filter((row) => {
+      try {
+        return !!row.document_json && row.source_url !== undefined && isRepositoryDocument(JSON.parse(row.document_json) as import('../shared/document.ts').ArticleDocument, row.source_url, row.canonical_url ?? null);
+      } catch { return false; }
+    });
+    const overviewRuns = await loadCurrentRepositoryOverviewRuns(db, repositoryRows.map((row) => row.id));
+    for (const row of result.results) {
+      const projection = row.document_json && row.source_url !== undefined
+        ? resolveRepositoryOverview({ document_json: row.document_json, source_url: row.source_url, canonical_url: row.canonical_url ?? null }, overviewRuns.get(row.id) ?? [])
+        : undefined;
+      const overviewText = projection && typeof projection === 'object' ? projection.text.toLocaleLowerCase() : '';
+      const readerTitle = (acceptedReaderTitle(row.reader_title) ?? '').toLocaleLowerCase();
+      const matchesAllTerms = terms.every((term, index) => (row[`source_match_${index}`] as number | undefined) === 1 || readerTitle.includes(term.toLocaleLowerCase()) || overviewText.includes(term.toLocaleLowerCase()));
+      if (matchesAllTerms) searchRows.push(row);
+    }
+  }
+  return searchRows.map((row) => {
     const item = summary(row);
     if (terms.length && row.cleanup_json && row.document_json) {
       try {
@@ -110,6 +181,11 @@ export async function getArticle(db: D1Database, id: string, factCheckEnabled = 
   const fact = analyses.results.find((run) => run.stage === 'fact_check');
   if(fact){const result=JSON.parse(fact.result_json) as {claims?:unknown[]};article.factCheck={revisionId:row.version_id,inputHash:fact.input_hash,claims:Array.isArray(result.claims)?result.claims as import('../shared/analysis.ts').FactClaim[]:[]};}
   const cleanup = analyses.results.find((run) => run.stage === 'cleanup');
+  const overviewRuns = await db.prepare(`SELECT run.id, run.provenance_json, run.result_json FROM analysis_runs run
+    WHERE run.revision_id = ? AND run.input_hash = ? AND run.stage = 'cleanup' AND run.status = 'accepted'
+      AND json_extract(run.provenance_json, '$.promptVersion') = 'cleanup-v4'
+    ORDER BY run.created_at DESC, run.id DESC`).bind(row.version_id, row.input_hash).all<RepositoryOverviewRun>();
+  const acceptedRepositoryOverview = resolveRepositoryOverview({ document_json: row.document_json, source_url: row.source_url, canonical_url: row.canonical_url }, overviewRuns.results);
   if (cleanup) {
     const provenance = JSON.parse(cleanup.provenance_json) as Record<string, unknown>;
     const result = JSON.parse(cleanup.result_json) as { readerTitle?: unknown; decisions?: unknown; categorySuggestions?: unknown; topicSuggestions?: unknown };
@@ -118,6 +194,7 @@ export async function getArticle(db: D1Database, id: string, factCheckEnabled = 
       promptVersion: typeof provenance.promptVersion === 'string' ? provenance.promptVersion : '',
       model: typeof provenance.model === 'string' ? provenance.model : '',
       readerTitle,
+      ...(acceptedRepositoryOverview !== undefined ? { repositoryOverview: acceptedRepositoryOverview } : {}),
       decisions: Array.isArray(result.decisions) ? result.decisions as import('../shared/contracts.ts').CleanupProjection['decisions'] : [],
       categorySuggestions: Array.isArray(result.categorySuggestions) ? result.categorySuggestions.filter((value): value is string => typeof value === 'string') : [],
       topicSuggestions: Array.isArray(result.topicSuggestions) ? result.topicSuggestions.filter((value): value is string => typeof value === 'string') : [] };

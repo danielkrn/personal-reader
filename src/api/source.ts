@@ -1,4 +1,5 @@
 import type { ArticleDocument, Env } from '../shared/contracts.ts';
+import { isRepositoryDocument } from '../shared/repository.ts';
 import { imageSignature } from '../shared/images.ts';
 import { CLEANUP_PROMPT_HASH, CLEANUP_PROMPT_VERSION, READER_POLICY_VERSION } from '../shared/reader-policy.ts';
 
@@ -18,6 +19,7 @@ async function hashBytes(value: Uint8Array): Promise<string> {
 function decode64(input: string): Uint8Array { const binary = atob(input); return Uint8Array.from(binary, (char) => char.charCodeAt(0)); }
 function validDocument(value: unknown): value is ArticleDocument {
   return !!value && typeof value === 'object' && Array.isArray((value as ArticleDocument).blocks) &&
+    (!Object.hasOwn(value, 'repository') || isRepositoryDocument(value as ArticleDocument)) &&
     (value as ArticleDocument).blocks.every((block) => {
       if (!block || typeof block !== 'object' || typeof block.id !== 'string' || !['paragraph','heading','list','quote','code','image'].includes(block.type)) return false;
       if (block.type !== 'list') return true;
@@ -76,6 +78,7 @@ export async function publishSource(env: Env, jobId: string, payload: Payload, n
   if (!lease?.captureId) return 'stale';
   const captureId = lease.captureId;
   const document = payload.document;
+  if (document.repository && (typeof payload.finalUrl !== 'string' || !isRepositoryDocument(document, lease.submittedUrl, payload.finalUrl))) return 'invalid';
   let articleId = document.captureKind === 'fetched_link' && lease.submittedUrl ? `article-${await hash(lease.submittedUrl)}` : `article-${captureId}`;
   let revisionId = `version-${captureId}`;
   let expectedCurrentVersionId: string | null = null;

@@ -3,6 +3,7 @@ import { chmod, mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import type { JobLease } from '../../src/shared/contracts.ts';
+import type { ArticleDocument } from '../../src/shared/document.ts';
 import { buildArticleInput, chunkArticle, type ReaderPolicy } from '../../src/processor/context.ts';
 import { buildCodexExecArgs, preflightCodex } from '../../src/processor/codex.ts';
 import { cleanupEval } from './cleanup-eval.ts';
@@ -75,6 +76,28 @@ describe('cleanup context contract', () => {
     const retry = buildArticleInput({ ...job, attempt: 2, leaseToken: 'b'.repeat(24) }, doc('Exact words.\nTypos stay.'), policy, { title: 'Title' });
     expect(retry.packetHash).toBe(first.packetHash);
     expect(retry.document).toEqual(first.document);
+  });
+
+  it('bounds v4 repository packets to validated evidence and image blocks only', () => {
+    const repository = { kind: 'github' as const, name: 'acme/widget', url: 'https://github.com/acme/widget', evidenceBlockIds: ['README'], fallbackBlockIds: ['settings'], imageBlockIds: ['logo'] };
+    const repositoryDoc: ArticleDocument = { captureKind: 'fetched_link', blocks: [
+      { id: 'README', type: 'paragraph' as const, text: 'Project description.' },
+      { id: 'logo', type: 'image' as const, objectKey: 'logo.png', alt: 'Logo', caption: null },
+      { id: 'settings', type: 'paragraph' as const, text: 'Parameter table.' },
+    ], repository };
+    const v4 = { ...policy, version: 'reader-policy-v4', promptVersion: 'cleanup-v4', promptHash: 'prompt-v4' };
+    const packet = buildArticleInput(lease('A', 'rA', 'hash'), repositoryDoc, v4, { sourceUrl: 'https://github.com/acme/widget?tab=readme-ov-file' });
+    expect(packet.document.blocks.map((block) => block.id)).toEqual(['README', 'logo']);
+    expect(packet.document.repository?.fallbackBlockIds).toEqual([]);
+    expect(JSON.stringify(packet)).not.toContain('Parameter table');
+    const oversizedRepo: ArticleDocument = { ...repositoryDoc, blocks: [{ id: 'README', type: 'paragraph', text: 'x'.repeat(25_000) }, ...repositoryDoc.blocks.slice(1)] };
+    expect(() => buildArticleInput(lease('A', 'rA', 'hash'), oversizedRepo, v4, { sourceUrl: 'https://github.com/acme/widget' })).toThrow('repository_context_too_large');
+    const linkedRepo: ArticleDocument = { ...repositoryDoc, blocks: [{ id: 'README', type: 'paragraph', text: 'Project description.', links: [{ exactText: 'reference', url: `https://example.test/${'x'.repeat(30_000)}` }] }, ...repositoryDoc.blocks.slice(1)] };
+    const stripped = buildArticleInput(lease('A', 'rA', 'hash'), linkedRepo, v4, { sourceUrl: 'https://github.com/acme/widget' });
+    expect(JSON.stringify(stripped)).not.toContain('example.test');
+    const ordinary: ArticleDocument = { blocks: repositoryDoc.blocks, repository: { ...repository, url: 'https://github.com/different/root', name: 'different/root' } };
+    const ordinaryPacket = buildArticleInput(lease('A', 'rA', 'hash'), ordinary, v4, { sourceUrl: 'https://example.test/article' });
+    expect(ordinaryPacket.document.blocks).toHaveLength(3);
   });
 
   it('uses a fresh ephemeral exec invocation and never a resume/fork/last argument', () => {

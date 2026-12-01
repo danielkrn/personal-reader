@@ -10,6 +10,8 @@ I wanted one private place to organise those saves and read them comfortably on 
 
 Send a URL to your Telegram bot to fetch the linked page. Forward a post, or start an unforwarded post with `/post `, to save its supplied text and media. The receiver stores the submission and queues work. A processor running on your laptop leases queued jobs, retrieves and extracts readable text and images, then publishes them to the reader. Captures retain the submitted URL, original text and media; optional cleanup hides selected passages reversibly and never rewrites the stored source. Failed or incomplete captures are reported instead of quietly becoming fiction.
 
+For public GitHub repository links, the reader presents a concise overview based on the repository description and README, with relevant README images and a link to the repository. It leaves out ads, hype, file listings, navigation, statistics, badges, settings and configuration clutter. The saved source remains available in Original view; if AI is unavailable, only clear source excerpts are used, or the reader says **Overview unavailable**.
+
 In local mode, the loopback Worker, D1 database, R2 files, processor and reader all run on the laptop. For private hosting, the Worker uses Cloudflare D1 and a private R2 bucket; the laptop processor connects to it. Telegram can deliver to a hosted webhook, or use the local polling bridge. The app includes search, bookmarks, archive, reading-position restore, image galleries, original-text view and permanent deletion with confirmation.
 
 ## Run locally

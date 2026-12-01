@@ -71,6 +71,138 @@ async function selectValue(selector:string,value:string){const target=host.query
 afterEach(async () => { if (root) await act(async () => root!.unmount()); root = undefined; host?.remove(); if(originalClipboardDescriptor)Object.defineProperty(navigator,'clipboard',originalClipboardDescriptor);else delete (navigator as {clipboard?:Clipboard}).clipboard; vi.unstubAllGlobals(); vi.restoreAllMocks(); });
 
 describe('approved reader UI interactions', () => {
+  it('uses only conservative repository fallback blocks before an overview is accepted', async () => {
+    const savedDocument=detail.document;const savedCleanup=detail.cleanup;const savedOriginalUrl=detail.originalUrl;const savedCanonicalUrl=detail.canonicalUrl;
+    detail.document={
+      blocks:[
+        {id:'repo-description',type:'paragraph',text:'A command line toolkit for indexing local books.'},
+        {id:'readme-full',type:'paragraph',text:'Full README setup instructions and file listing.'},
+        {id:'repo-image',type:'image',objectKey:'articles/a1/repo.png',alt:'Repository logo',caption:null},
+        {id:'ad-image',type:'image',objectKey:'articles/a1/ad.png',alt:'Sponsor banner',caption:null},
+      ],captureKind:'fetched_link',completeness:'complete',repository:{kind:'github',name:'acme/book-indexer',url:'https://github.com/acme/book-indexer',evidenceBlockIds:['repo-description','readme-full'],fallbackBlockIds:['repo-description'],imageBlockIds:['repo-image']}
+    };
+    detail.originalUrl='https://github.com/acme/book-indexer';detail.canonicalUrl='https://github.com/acme/book-indexer';
+    detail.cleanup=null;
+    try{
+      const requests=await mount(390,'/articles/a1');
+      expect(host.textContent).toContain('A command line toolkit for indexing local books.');
+      expect(host.textContent).not.toContain('Full README setup instructions');
+      expect(host.textContent).not.toContain('Sponsor banner');
+      expect(host.querySelector('.disclosure-button')).toBeNull();
+      expect(host.querySelector('.reader-menu')).toBeNull();
+      expect(host.querySelector('a.repository-canonical-link')).toBeNull();
+      expect(host.querySelector('.repository-canonical-link a')?.getAttribute('href')).toBe('https://github.com/acme/book-indexer');
+      expect(host.querySelectorAll('.reader-image-trigger')).toHaveLength(1);
+      await click('button[aria-label="More article actions"]');
+      expect([...host.querySelectorAll('.reader-menu button')].some(button=>button.textContent?.includes('Show hidden passages'))).toBe(false);
+      const original=[...host.querySelectorAll<HTMLButtonElement>('.reader-menu button')].find(button=>button.textContent?.includes('View original text'))!;
+      await act(async()=>original.click());
+      expect(host.textContent).toContain('Full README setup instructions and file listing.');
+      expect(host.querySelectorAll('.reader-image-trigger')).toHaveLength(2);
+      expect(host.querySelector('.original-notice')?.textContent).toContain('Original text');
+    }finally{detail.document=savedDocument;detail.cleanup=savedCleanup;detail.originalUrl=savedOriginalUrl;detail.canonicalUrl=savedCanonicalUrl}
+  });
+
+  it('shows an accepted repository overview and only its selected images without source annotations', async () => {
+    const savedDocument=detail.document;const savedCleanup=detail.cleanup;const savedOriginalUrl=detail.originalUrl;const savedCanonicalUrl=detail.canonicalUrl;const savedReadingPosition=detail.readingPosition;
+    detail.document={
+      blocks:[
+        {id:'repo-description',type:'paragraph',text:'A local first command line tool that indexes books.'},
+        {id:'readme-detail',type:'paragraph',text:'Install with the documented package manager.'},
+        {id:'repo-image',type:'image',objectKey:'articles/a1/repo.png',alt:'Project mark',caption:'Project mark'},
+        {id:'other-image',type:'image',objectKey:'articles/a1/other.png',alt:'Unrelated badge',caption:'Unrelated badge'},
+      ],captureKind:'fetched_link',completeness:'complete',repository:{kind:'github',name:'acme/book-indexer',url:'https://github.com/acme/book-indexer',evidenceBlockIds:['repo-description','readme-detail'],fallbackBlockIds:['repo-description'],imageBlockIds:['repo-image']}
+    };
+    detail.originalUrl='https://github.com/acme/book-indexer';detail.canonicalUrl='https://github.com/acme/book-indexer';
+    detail.readingPosition=null;
+    detail.cleanup={...savedCleanup!,repositoryOverview:{text:'A local first command line tool for indexing books and searching collections.',sourceBlockIds:['repo-description','readme-detail'],imageBlockIds:['repo-image']}};
+    const oldFactCheck=detail.factCheck;detail.factCheck={revisionId:'v1',inputHash:'hash',claims:[{blockId:'repo-description',quote:'A local first command line tool',label:'unverified',explanation:'Test claim',checkedAt:'2026-11-30T00:00:00Z',evidence:[]}] as any};
+    try{
+      const requests=await mount(390,'/articles/a1');
+      expect(host.querySelector('.prose')?.textContent).toContain('A local first command line tool for indexing books and searching collections.');
+      expect(host.querySelector('.prose')?.textContent).not.toContain('Install with the documented package manager.');
+      expect(host.querySelector('.prose')?.textContent).not.toContain('Unrelated badge');
+      expect(host.querySelectorAll('.fact-marker')).toHaveLength(0);
+      expect(host.querySelectorAll('.reader-image-trigger')).toHaveLength(1);
+      await click('.reader-image-trigger');
+      expect(host.querySelector('.image-lightbox__count')?.textContent).toBe('1 of 1');
+      await act(async()=>window.dispatchEvent(new KeyboardEvent('keydown',{key:'Escape'})));
+      await click('button[aria-label="More article actions"]');
+      const original=[...host.querySelectorAll<HTMLButtonElement>('.reader-menu button')].find(button=>button.textContent?.includes('View original text'))!;
+      await act(async()=>original.click());
+      expect(host.querySelector('.prose')?.textContent).toContain('Install with the documented package manager.');
+      expect(host.querySelectorAll('.reader-image-trigger')).toHaveLength(2);
+      await click('button[aria-label="More article actions"]');
+      const clean=[...host.querySelectorAll<HTMLButtonElement>('.reader-menu button')].find(button=>button.textContent?.includes('Return to clean view'))!;
+      (window.scrollTo as unknown as ReturnType<typeof vi.fn>).mockClear();
+      await act(async()=>clean.click());
+      expect(window.scrollTo).toHaveBeenCalledWith({top:0,behavior:'instant'});
+      expect(requests.some(request=>request.method==='PATCH'&&request.body.readingPosition!==undefined)).toBe(false);
+      expect(host.querySelector('.prose')?.textContent).toContain('A local first command line tool for indexing books and searching collections.');
+      expect(host.querySelector('.prose')?.textContent).not.toContain('Install with the documented package manager.');
+    }finally{detail.document=savedDocument;detail.cleanup=savedCleanup;detail.originalUrl=savedOriginalUrl;detail.canonicalUrl=savedCanonicalUrl;detail.readingPosition=savedReadingPosition;detail.factCheck=oldFactCheck}
+  });
+
+  it('shows an unavailable notice and repository link when no safe fallback excerpt exists', async () => {
+    const savedDocument=detail.document;const savedOriginalUrl=detail.originalUrl;
+    detail.document={blocks:[{id:'readme-full',type:'paragraph',text:'Long README setup and configuration details.'}],captureKind:'fetched_link',completeness:'complete',repository:{kind:'github',name:'acme/book-indexer',url:'https://github.com/acme/book-indexer',evidenceBlockIds:['readme-full'],fallbackBlockIds:[],imageBlockIds:[]}};
+    detail.originalUrl='https://github.com/acme/book-indexer';
+    try{
+      await mount(390,'/articles/a1');
+      expect(host.querySelector('.prose')?.textContent).toContain('Overview unavailable');
+      expect(host.querySelector('.prose')?.textContent).not.toContain('Long README setup');
+      expect(host.querySelector('.repository-canonical-link a')?.getAttribute('href')).toBe('https://github.com/acme/book-indexer');
+    }finally{detail.document=savedDocument;detail.originalUrl=savedOriginalUrl}
+  });
+
+  it('guards legacy GitHub captures without repository metadata and restores their saved source on request', async () => {
+    const savedDocument=detail.document;const savedCleanup=detail.cleanup;const savedOriginalUrl=detail.originalUrl;const savedCanonicalUrl=detail.canonicalUrl;
+    detail.document={blocks:[
+      {id:'legacy-readme',type:'paragraph',text:'src/main.ts · package.json · README.md'},
+      {id:'legacy-config',type:'paragraph',text:'Settings: enable sponsor widgets and telemetry.'},
+      {id:'legacy-image',type:'image',objectKey:'articles/a1/legacy.png',alt:'README badge',caption:'Build badge'},
+    ],captureKind:'fetched_link',completeness:'complete'};
+    detail.cleanup=null;detail.originalUrl='https://github.com/acme/old-project';detail.canonicalUrl='https://github.com/acme/old-project';
+    try{
+      await mount(390,'/articles/a1');
+      expect(host.querySelector('.prose')?.textContent).toContain('Overview unavailable');
+      expect(host.querySelector('.prose')?.textContent).not.toContain('src/main.ts');
+      expect(host.querySelector('.prose')?.textContent).not.toContain('sponsor widgets');
+      expect(host.querySelectorAll('.reader-image-trigger')).toHaveLength(0);
+      expect(host.querySelector('.repository-canonical-link a')?.getAttribute('href')).toBe('https://github.com/acme/old-project');
+      await click('button[aria-label="More article actions"]');
+      const original=[...host.querySelectorAll<HTMLButtonElement>('.reader-menu button')].find(button=>button.textContent?.includes('View original text'))!;
+      await act(async()=>original.click());
+      expect(host.querySelector('.prose')?.textContent).toContain('src/main.ts · package.json · README.md');
+      expect(host.querySelector('.prose')?.textContent).toContain('Settings: enable sponsor widgets and telemetry.');
+      expect(host.querySelectorAll('.reader-image-trigger')).toHaveLength(1);
+      expect(host.querySelector('.original-notice')?.textContent).toContain('Original text');
+    }finally{detail.document=savedDocument;detail.cleanup=savedCleanup;detail.originalUrl=savedOriginalUrl;detail.canonicalUrl=savedCanonicalUrl}
+  });
+
+  it('does not turn unsupported repository metadata into an external link', async () => {
+    const savedDocument=detail.document;const savedOriginalUrl=detail.originalUrl;const savedCanonicalUrl=detail.canonicalUrl;
+    detail.document={blocks:[{id:'p1',type:'paragraph',text:'Ordinary captured content.'}],captureKind:'fetched_link',completeness:'complete',repository:{kind:'github',name:'acme/book-indexer',url:'https://attacker.example/acme/book-indexer',evidenceBlockIds:['p1'],fallbackBlockIds:['p1'],imageBlockIds:[]}};
+    detail.originalUrl='https://github.com/acme/book-indexer';detail.canonicalUrl='https://github.com/acme/book-indexer';
+    try{
+      await mount(390,'/articles/a1');
+      expect(host.querySelector('.repository-canonical-link a')?.getAttribute('href')).toBe('https://github.com/acme/book-indexer');
+      expect(host.querySelector('a[href="https://attacker.example/acme/book-indexer"]')).toBeNull();
+    }finally{detail.document=savedDocument;detail.originalUrl=savedOriginalUrl;detail.canonicalUrl=savedCanonicalUrl}
+  });
+
+  it('does not classify a GitHub issue URL as a repository root', async () => {
+    const savedDocument=detail.document;const savedOriginalUrl=detail.originalUrl;const savedCanonicalUrl=detail.canonicalUrl;
+    detail.document={blocks:[{id:'issue-body',type:'paragraph',text:'The issue discussion and reproduction steps remain readable.'}],captureKind:'fetched_link',completeness:'complete'};
+    detail.originalUrl='https://github.com/acme/book-indexer/issues/42';detail.canonicalUrl='https://github.com/acme/book-indexer/issues/42';
+    try{
+      await mount(390,'/articles/a1');
+      expect(host.querySelector('.prose')?.textContent).toContain('The issue discussion and reproduction steps remain readable.');
+      expect(host.querySelector('.prose')?.textContent).not.toContain('Overview unavailable');
+      expect(host.querySelector('.repository-canonical-link')).toBeNull();
+    }finally{detail.document=savedDocument;detail.originalUrl=savedOriginalUrl;detail.canonicalUrl=savedCanonicalUrl}
+  });
+
   it('uses the projected reader title and restores the source title in original view', async () => {
     await mount(390, '/articles/a1', { readerTitle: 'Concise reader title' });
     expect(host.querySelector('.reading-column h1')?.textContent).toBe('Concise reader title');

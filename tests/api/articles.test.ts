@@ -149,6 +149,68 @@ describe('article API', () => {
     } finally { env.DB.close(); }
   });
 
+  it('projects only current repository overview runs, preserves them across legacy cleanup, resets on null, and searches their text', async () => {
+    const env = baseEnv();
+    try {
+      await env.DB.prepare("INSERT INTO captures (id, captured_at) VALUES ('capture-repo', '2026-11-30T00:00:00Z')").run();
+      await env.DB.prepare("INSERT INTO articles (id, captured_at) VALUES ('article-repo', '2026-11-30T00:00:00Z')").run();
+      const document = { captureKind: 'fetched_link', blocks: [{ id: 'readme', type: 'paragraph', text: 'CLI for organizing research notes.' }, { id: 'unrelated', type: 'paragraph', text: 'Ignore me.' }], repository: { kind: 'github', name: 'acme/notes', url: 'https://github.com/acme/notes', evidenceBlockIds: ['readme'], fallbackBlockIds: [], imageBlockIds: [] } };
+      await env.DB.prepare(`INSERT INTO article_versions (id, article_id, capture_id, revision, title, source_name, source_url, document_json, document_object_key, metadata_json, input_hash)
+        VALUES ('revision-repo', 'article-repo', 'capture-repo', 1, 'Acme notes', 'GitHub', 'https://github.com/acme/notes', ?, 'doc/repo', '{}', 'repo-hash')`).bind(JSON.stringify(document)).run();
+      await env.DB.prepare("UPDATE articles SET current_version_id = 'revision-repo' WHERE id = 'article-repo'").run();
+      const overview = { text: 'The command-line helper organizes research notes.', sourceBlockIds: ['readme'], imageBlockIds: [] };
+      await env.DB.prepare(`INSERT INTO analysis_runs (id, revision_id, stage, status, input_hash, provenance_json, result_json, assessments_json, created_at)
+        VALUES ('repo-v4', 'revision-repo', 'cleanup', 'accepted', 'repo-hash', '{"promptVersion":"cleanup-v4"}', ?, '[]', '2026-11-30T01:00:00Z')`).bind(JSON.stringify({ readerTitle: null, repositoryOverview: overview, decisions: [], categorySuggestions: [], topicSuggestions: [] })).run();
+      await env.DB.prepare(`INSERT INTO analysis_runs (id, revision_id, stage, status, input_hash, provenance_json, result_json, assessments_json, created_at)
+        VALUES ('repo-v1-later', 'revision-repo', 'cleanup', 'accepted', 'repo-hash', '{"promptVersion":"cleanup-v1"}', '{"decisions":[]}', '[]', '2026-11-30T02:00:00Z')`).run();
+      expect((await getArticle(env.DB, 'article-repo'))?.cleanup).toMatchObject({ runId: 'repo-v1-later', repositoryOverview: overview });
+      expect((await listArticles(env.DB, false, 'command-line')).map((item) => item.id)).toEqual(['article-repo']);
+      await env.DB.prepare(`INSERT INTO analysis_runs (id, revision_id, stage, status, input_hash, provenance_json, result_json, assessments_json, created_at)
+        VALUES ('repo-v4-reset', 'revision-repo', 'cleanup', 'accepted', 'repo-hash', '{"promptVersion":"cleanup-v4"}', ?, '[]', '2026-11-30T03:00:00Z')`).bind(JSON.stringify({ readerTitle: null, repositoryOverview: null, decisions: [], categorySuggestions: [], topicSuggestions: [] })).run();
+      expect((await getArticle(env.DB, 'article-repo'))?.cleanup?.repositoryOverview).toBeNull();
+      expect(await listArticles(env.DB, false, 'command-line')).toEqual([]);
+      await env.DB.prepare(`INSERT INTO analysis_runs (id, revision_id, stage, status, input_hash, provenance_json, result_json, assessments_json, created_at)
+        VALUES ('repo-v4-stale', 'revision-repo', 'cleanup', 'accepted', 'older-hash', '{"promptVersion":"cleanup-v4"}', ?, '[]', '2026-11-30T04:00:00Z')`).bind(JSON.stringify({ repositoryOverview: overview })).run();
+      expect((await getArticle(env.DB, 'article-repo'))?.cleanup?.repositoryOverview).toBeNull();
+    } finally { env.DB.close(); }
+  });
+
+  it('keeps overview search query count batched and ordinary source search on its one-query path', async () => {
+    const env = baseEnv();
+    try {
+      for (let index = 0; index < 55; index++) {
+        const articleId = `search-${index}`, captureId = `capture-search-${index}`, revisionId = `revision-search-${index}`;
+        await env.DB.prepare('INSERT INTO captures (id, captured_at) VALUES (?, ?)').bind(captureId, '2026-11-30T00:00:00Z').run();
+        await env.DB.prepare('INSERT INTO articles (id, captured_at) VALUES (?, ?)').bind(articleId, '2026-11-30T00:00:00Z').run();
+        const repoDocument = { captureKind: 'fetched_link', blocks: [{ id: 'readme', type: 'paragraph', text: 'Source README summary.' }], repository: { kind: 'github', name: `acme/repo-${index}`, url: `https://github.com/acme/repo-${index}`, evidenceBlockIds: ['readme'], fallbackBlockIds: [], imageBlockIds: [] } };
+        await env.DB.prepare(`INSERT INTO article_versions (id, article_id, capture_id, revision, title, source_name, source_url, canonical_url, document_json, document_object_key, metadata_json, input_hash)
+          VALUES (?, ?, ?, 1, ?, 'GitHub', ?, ?, ?, ?, '{}', ?)`).bind(revisionId, articleId, captureId, `Repository ${index}`, `https://github.com/acme/repo-${index}`, `https://github.com/acme/repo-${index}`, JSON.stringify(repoDocument), `doc/${index}`, `hash-${index}`).run();
+        await env.DB.prepare('UPDATE articles SET current_version_id = ? WHERE id = ?').bind(revisionId, articleId).run();
+        await env.DB.prepare(`INSERT INTO analysis_runs (id, revision_id, stage, status, input_hash, provenance_json, result_json, assessments_json, created_at)
+          VALUES (?, ?, 'cleanup', 'accepted', ?, '{"promptVersion":"cleanup-v4"}', ?, '[]', '2026-11-30T01:00:00Z')`).bind(`run-${index}`, revisionId, `hash-${index}`, JSON.stringify({ repositoryOverview: { text: 'Generatedoverview product phrase.', sourceBlockIds: ['readme'], imageBlockIds: [] } })).run();
+        const ordinaryId = `ordinary-${index}`, ordinaryCapture = `ordinary-capture-${index}`, ordinaryRevision = `ordinary-revision-${index}`;
+        await env.DB.prepare('INSERT INTO captures (id, captured_at) VALUES (?, ?)').bind(ordinaryCapture, '2026-11-30T00:00:00Z').run();
+        await env.DB.prepare('INSERT INTO articles (id, captured_at) VALUES (?, ?)').bind(ordinaryId, '2026-11-30T00:00:00Z').run();
+        await env.DB.prepare(`INSERT INTO article_versions (id, article_id, capture_id, revision, title, source_name, source_url, document_json, document_object_key, metadata_json, input_hash)
+          VALUES (?, ?, ?, 1, ?, 'Notes', 'https://example.test/ordinary', ?, ?, '{}', ?)`).bind(ordinaryRevision, ordinaryId, ordinaryCapture, `Ordinary ${index}`, JSON.stringify({ blocks: [{ id: 'body', type: 'paragraph', text: 'Ordinarytoken phrase in source.' }] }), `doc/ordinary-${index}`, `ordinary-hash-${index}`).run();
+        await env.DB.prepare('UPDATE articles SET current_version_id = ? WHERE id = ?').bind(ordinaryRevision, ordinaryId).run();
+      }
+
+      const db = env.DB;
+      const originalPrepare = db.prepare.bind(db);
+      let statements = 0;
+      db.prepare = ((sql: string) => { statements++; return originalPrepare(sql); }) as typeof db.prepare;
+      const overviewMatches = await listArticles(db, false, 'generatedoverview product');
+      expect(overviewMatches).toHaveLength(55);
+      expect(statements).toBe(3); // One search query and two batches of at most 50 overview revisions.
+
+      statements = 0;
+      const ordinaryMatches = await listArticles(db, false, 'ordinarytoken phrase');
+      expect(ordinaryMatches).toHaveLength(55);
+      expect(statements).toBe(1); // No per-article or overview-run queries on ordinary source search.
+    } finally { env.DB.close(); }
+  });
+
   it('uses the derived FTS index, excludes archived matches, and labels accepted hidden-text matches', async () => {
     const env = baseEnv();
     try {

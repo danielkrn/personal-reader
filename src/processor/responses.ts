@@ -3,6 +3,7 @@ import type { ArticleModelInput } from '../shared/analysis.ts';
 import { validateAnalysis } from '../shared/analysis.ts';
 import type { JobLease } from '../shared/contracts.ts';
 import { chunkArticle } from './context.ts';
+import { isRepositoryDocument } from '../shared/repository.ts';
 import { ProcessorHttpError } from './main.ts';
 import { readCleanupPrompt } from './cleanup-prompt.ts';
 
@@ -10,10 +11,14 @@ const JOB_LIMIT_MS = 10 * 60_000;
 const REQUEST_LIMIT_BYTES = 1_000_000;
 const OUTPUT_LIMIT_BYTES = 1_000_000;
 function outputSchemaForPromptVersion(promptVersion: string) {
-  if (promptVersion !== 'cleanup-v1' && promptVersion !== 'cleanup-v2' && promptVersion !== 'cleanup-v3') throw new Error('cleanup_policy_snapshot_unavailable');
+  if (promptVersion !== 'cleanup-v1' && promptVersion !== 'cleanup-v2' && promptVersion !== 'cleanup-v3' && promptVersion !== 'cleanup-v4') throw new Error('cleanup_policy_snapshot_unavailable');
   const hasReaderTitle = promptVersion !== 'cleanup-v1';
-  return { type: 'object', additionalProperties: false, required: ['decisions', 'assessments', 'categorySuggestions', 'topicSuggestions', ...(hasReaderTitle ? ['readerTitle'] : [])], properties: {
+  const hasRepositoryOverview = promptVersion === 'cleanup-v4';
+  return { type: 'object', additionalProperties: false, required: ['decisions', 'assessments', 'categorySuggestions', 'topicSuggestions', ...(hasReaderTitle ? ['readerTitle'] : []), ...(hasRepositoryOverview ? ['repositoryOverview'] : [])], properties: {
   ...(hasReaderTitle ? { readerTitle: { type: ['string', 'null'], maxLength: 120 } } : {}),
+  ...(hasRepositoryOverview ? { repositoryOverview: { type: ['object', 'null'], additionalProperties: false, required: ['text', 'sourceBlockIds', 'imageBlockIds'], properties: {
+    text: { type: 'string', minLength: 1, maxLength: 1200 }, sourceBlockIds: { type: 'array', minItems: 1, maxItems: 12, items: { type: 'string' } }, imageBlockIds: { type: 'array', maxItems: 3, items: { type: 'string' } },
+  } } } : {}),
   decisions: { type: 'array', items: { type: 'object', additionalProperties: false, required: ['blockId', 'hide', 'reason', 'confidence'], properties: {
     blockId: { type: 'string' }, hide: { type: 'boolean' }, reason: { type: 'string' }, confidence: { type: 'number', minimum: 0, maximum: 1 },
   } } }, assessments: { type: 'array', items: { type: 'object', additionalProperties: false, required: ['kind', 'reason', 'signals'], properties: { kind: { type: 'string', enum: ['promotional'] }, reason: { type: 'string' }, signals: { type: 'array', maxItems: 10, items: { type: 'string' } } } } },
@@ -52,8 +57,9 @@ async function requestChunk(input: ArticleModelInput, chunkId: string, assignedB
   throwIfAborted(signal);
   const packet = { articleId: input.articleId, revisionId: input.revisionId, stage: input.stage, inputHash: input.inputHash,
     policyVersion: input.policyVersion, policy: input.policy, promptVersion: input.promptVersion, packetHash: input.packetHash,
-    metadata: input.metadata ?? {}, chunkId, assignedBlocks, contextBlocks };
-  const titleInstruction = input.promptVersion !== 'cleanup-v1' ? (chunkId === 'chunk-1' ? 'Set readerTitle for this full article, or null to keep its source title.' : 'Set readerTitle to null; only the first chunk may decide the article title.') : '';
+    metadata: input.metadata ?? {}, ...(input.promptVersion === 'cleanup-v4' && isRepositoryDocument(input.document, input.metadata?.sourceUrl, input.metadata?.canonicalUrl) ? { repository: input.document.repository } : {}), chunkId, assignedBlocks, contextBlocks };
+  const firstChunk = chunkId === 'chunk-1' || chunkId === 'repository-complete';
+  const titleInstruction = input.promptVersion !== 'cleanup-v1' ? (firstChunk ? 'Set readerTitle for this full article, or null to keep its source title.' : 'Set readerTitle to null; only the first chunk may decide the article title.') : '';
   const body = { model: options.model, instructions: `${instructions}\nDecide only about assignedBlocks. contextBlocks are read-only same-article context. Do not use tools or outside sources. ${titleInstruction}`,
     input: JSON.stringify(packet), tools: [], tool_choice: 'none', store: false, max_output_tokens: options.maxOutputTokens ?? 4_000,
     text: { format: { type: 'json_schema', name: 'reader_cleanup', strict: true, schema: outputSchemaForPromptVersion(input.promptVersion) } } };
@@ -114,10 +120,14 @@ export async function runResponsesCleanup(input: ArticleModelInput, lease: JobLe
   const prompt = await readCleanupPrompt(input.promptVersion);
   throwIfAborted(signal);
   if (createHash('sha256').update(prompt).digest('hex') !== input.policy.promptHash) throw new Error('cleanup_policy_snapshot_unavailable');
-  const chunks = chunkArticle(input.document, 24_000);
+  const isRepository = input.promptVersion === 'cleanup-v4' && isRepositoryDocument(input.document, input.metadata?.sourceUrl, input.metadata?.canonicalUrl);
+  const chunks = isRepository
+    ? [{ chunkId: 'repository-complete', assignedBlocks: input.document.blocks, contextBlocks: [] }]
+    : chunkArticle(input.document, 24_000);
   if (!chunks.length) throw new Error('analysis_invalid');
   const decisions: unknown[] = [], assessments: unknown[] = [], categorySuggestions: unknown[] = [], topicSuggestions: unknown[] = [];
   let readerTitle: string | null = null;
+  let repositoryOverview: unknown = null;
   let inputTokens = 0, outputTokens = 0, cachedInputTokens = 0, hasUsage = false;
   let inputKnown = false, outputKnown = false, cachedKnown = false, completeChunks = 0;
   const captureUsage = (usage: Omit<ResponsesUsage, 'status'> | undefined) => {
@@ -142,13 +152,14 @@ export async function runResponsesCleanup(input: ArticleModelInput, lease: JobLe
       throwIfAborted(signal);
       const chunkInput: ArticleModelInput = { ...input, document: { ...input.document, blocks: chunk.assignedBlocks } };
       const checked = validateAnalysis(chunkInput, request.output, lease);
-      if (chunk.chunkId === 'chunk-1') readerTitle = checked.readerTitle;
+      if (chunk.chunkId === 'chunk-1' || chunk.chunkId === 'repository-complete') readerTitle = checked.readerTitle;
+      if (isRepository) repositoryOverview = checked.repositoryOverview;
       decisions.push(...checked.decisions.map((decision) => ({ ...decision, chunkId: chunk.chunkId })));
       assessments.push(...checked.assessments);
       categorySuggestions.push(...checked.categorySuggestions);
       topicSuggestions.push(...checked.topicSuggestions);
     }
-    const result = validateAnalysis(input, { ...(input.promptVersion === 'cleanup-v1' ? {} : { readerTitle }), decisions, assessments,
+    const result = validateAnalysis(input, { ...(input.promptVersion === 'cleanup-v1' ? {} : { readerTitle }), ...(input.promptVersion === 'cleanup-v4' ? { repositoryOverview } : {}), decisions, assessments,
       categorySuggestions: [...new Set(categorySuggestions)], topicSuggestions: [...new Set(topicSuggestions)] }, lease);
     const usage = usageSnapshot();
     return { result, model: options.model, durationMs: Date.now() - started, ...(usage ? { usage } : {}) };
