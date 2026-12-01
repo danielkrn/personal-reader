@@ -5,6 +5,7 @@ import { runCleanup } from './codex.ts';
 
 export function createCleanupHandler(client: ProcessorClient): JobHandler {
   return async (lease, signal) => {
+    console.log(`${new Date().toISOString()} cleanup_started articleId=${lease.articleId}`);
     if (!client.readArticle) throw new Error('cleanup_input_client_not_configured');
     const leased = await client.readArticle(lease, signal);
     if (leased.articleId !== lease.articleId || leased.revisionId !== lease.revisionId || leased.inputHash !== lease.inputHash || !lease.policySnapshot || JSON.stringify(leased.policySnapshot) !== JSON.stringify(lease.policySnapshot)) throw new Error('analysis_envelope_mismatch');
@@ -15,6 +16,7 @@ export function createCleanupHandler(client: ProcessorClient): JobHandler {
     const input = buildArticleInput(lease, document, policy, { title: leased.title, sourceName: leased.sourceName,
       author: leased.author, publishedAt: leased.publishedAt, sourceUrl: leased.sourceUrl });
     const result = await runCleanup(input, lease, signal);
+    console.log(`${new Date().toISOString()} cleanup_completed articleId=${lease.articleId} runId=${result.runId}`);
     return { revisionId: result.revisionId, inputHash: result.inputHash, runId: result.runId,
       result: { decisions: result.result.decisions, categorySuggestions: result.result.categorySuggestions, topicSuggestions: result.result.topicSuggestions, retainedReasons: result.result.retainedReasons },
       assessments: result.result.assessments, provenance: result.provenance };

@@ -1,16 +1,18 @@
 import { randomBytes } from 'node:crypto';
-import { mkdir, readFile, writeFile } from 'node:fs/promises';
+import { access, mkdir, readFile, writeFile } from 'node:fs/promises';
 import { spawn, spawnSync } from 'node:child_process';
 import { createConnection } from 'node:net';
-import { dirname, resolve } from 'node:path';
+import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { readLocalTelegramConfig } from './local-telegram.mjs';
+import { prepareLocalCodexHome, sanitizedProxyEnvironment } from './local-codex.mjs';
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 const dataDir = resolve(root, '.reader-data');
 const stateDir = resolve(dataDir, 'local-worker');
 const envPath = resolve(dataDir, 'local-worker.env');
 const secretsPath = resolve(dataDir, 'local-secrets.json');
+const codexHome = resolve(dataDir, 'codex-reader-home');
 const workerUrl = 'http://127.0.0.1:8787';
 const senderId = 731900001;
 const seedUpdates = [
@@ -59,6 +61,34 @@ async function localSecrets(telegramConfig) {
     '',
   ].join('\n'), { mode: 0o600 });
   return secrets;
+}
+
+async function codexSettings() {
+  if (!process.argv.includes('--codex')) return {};
+  let binary = process.env.READER_CODEX_PATH;
+  if (!binary) {
+    for (const candidate of ['/Applications/ChatGPT.app/Contents/Resources/codex-cli/CodexCLI.app/Contents/MacOS/codex', '/Applications/ChatGPT.app/Contents/Resources/codex-cli/bin/codex']) {
+      try { await access(candidate); binary = candidate; break; } catch { /* try next bundled location */ }
+    }
+  }
+  if (!binary) {
+    console.log('Codex cleanup paused: install the ChatGPT desktop app or set READER_CODEX_PATH. Captures will continue.');
+    return {};
+  }
+  const sourceHome = process.env.CODEX_HOME ?? resolve(process.env.HOME ?? '/', '.codex');
+  const login = spawnSync(binary, ['login', 'status'], { encoding: 'utf8', timeout: 5_000, env: {
+    PATH: process.env.PATH ?? '/usr/bin:/bin', HOME: process.env.HOME ?? '/', CODEX_HOME: sourceHome, TMPDIR: process.env.TMPDIR ?? '/tmp',
+  } });
+  const loginStatus = `${login.stdout ?? ''}\n${login.stderr ?? ''}`;
+  if (login.status !== 0 || !/chatgpt/i.test(loginStatus) || /api\s*key/i.test(loginStatus)) {
+    console.log('Codex cleanup paused: the existing Codex login is not confirmed as ChatGPT subscription sign-in. Captures will continue.');
+    return {};
+  }
+  const profile = await prepareLocalCodexHome(sourceHome, codexHome);
+  if (!profile.ready) console.log(`Codex cleanup paused: ${profile.reason}. Captures will continue.`);
+  else console.log('Codex cleanup configured with a private reader profile using the existing local login cache.');
+  if (!profile.ready) return { READER_CODEX_PATH: binary, READER_CODEX_HOME: codexHome, READER_CLEANUP_BACKEND: 'codex' };
+  return { READER_CODEX_PATH: binary, READER_CODEX_HOME: codexHome, READER_CLEANUP_BACKEND: 'codex', READER_CLEANUP_MODEL: process.env.READER_CLEANUP_MODEL ?? 'gpt-6-luna' };
 }
 
 function terminate(child) {
@@ -111,6 +141,7 @@ async function submitUpdate(secret, update) {
 async function main() {
   await assertPortFree();
   const telegramConfig = await readLocalTelegramConfig();
+  const codexEnv = await codexSettings();
   const secrets = await localSecrets(telegramConfig);
   run('npm', ['run', 'build']);
   run('node_modules/.bin/wrangler', ['d1', 'migrations', 'apply', 'personal-reader-local', '--local', '--persist-to', stateDir, '--config', resolve(root, 'wrangler.local.jsonc'), '--env-file', envPath], safeEnv({ CI: 'true' }));
@@ -139,7 +170,8 @@ async function main() {
     }
     processor.child = spawn('node_modules/.bin/vite-node', ['src/processor/cli.ts'], {
       cwd: root,
-      env: safeEnv({ READER_PROCESSOR_URL: workerUrl, READER_PROCESSOR_TOKEN: secrets.processorToken }),
+      env: safeEnv({ READER_PROCESSOR_URL: workerUrl, READER_PROCESSOR_TOKEN: secrets.processorToken,
+        ...(codexEnv.READER_CLEANUP_BACKEND === 'codex' ? sanitizedProxyEnvironment() : {}), ...codexEnv }),
       stdio: 'inherit',
     });
     processor.child.once('exit', (code) => { if (code && code !== 0) process.exitCode = code; terminate(worker); });

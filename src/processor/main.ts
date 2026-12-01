@@ -78,6 +78,7 @@ const heartbeatMs = 30_000;
 const pollMs = 30_000;
 const pauseCodes = new Set(['authentication_failed', 'configuration_error']);
 const pauseStageCodes = new Set(['responses_authentication_failed', 'responses_backend_configuration_required', 'fact_check_backend_configuration_required', 'fact_check_policy_snapshot_unavailable', 'fact_check_input_client_not_configured']);
+const pausesAnalysisStage = (code: string) => pauseStageCodes.has(code) || code.startsWith('cleanup_paused:') || code.startsWith('codex_');
 const errorCode = (error: unknown) => error instanceof ProcessorHttpError ? error.errorCode : error instanceof Error ? error.message : 'processing_failed';
 const retryAfter = (error: unknown) => error instanceof ProcessorHttpError ? error.retryAfterSeconds : undefined;
 const pollingDelay = (seconds: number | undefined) => Math.max(pollMs, seconds === undefined ? 0 : seconds * 1000);
@@ -143,7 +144,7 @@ export async function runSupervisor(client: ProcessorClient, handlers: Readonly<
       const cause = jobController.signal.aborted ? jobController.signal.reason ?? error : error;
       const message = errorCode(cause);
       delaySeconds = retryAfter(cause);
-      if (pauseStageCodes.has(message) && lease.stage !== 'capture') {
+      if (pausesAnalysisStage(message) && lease.stage !== 'capture') {
         try {
           if (!await client.fail(lease, message.slice(0, 100), delaySeconds, options.signal)) throw new Error('lease_lost');
           pausedStages.add(lease.stage);

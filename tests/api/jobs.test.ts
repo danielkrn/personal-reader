@@ -58,6 +58,15 @@ describe('durable jobs', () => {
     expect((await claimJob(env, new Date('2026-11-02T00:01:00Z'), 'token-fact-abcdefghijklmnop'))?.attempt).toBe(1);
   });
 
+  it('releases Codex setup failures without consuming cleanup attempts', async () => {
+    await queued('cleanup-job', 'cleanup');
+    await env.DB.prepare("UPDATE jobs SET policy_snapshot_json = '{}' WHERE id = 'cleanup-job'").run();
+    const lease = await claimJob(env, new Date('2026-11-02T00:00:00Z'), 'token-cleanup-123456789012345');
+    expect(await failJob(env, lease!.id, lease!.leaseToken, 'cleanup_paused:codex_isolation_probe_failed', undefined, new Date('2026-11-02T00:01:00Z'))).toBe(true);
+    const row = await env.DB.prepare('SELECT status, attempt, retry_after, error_code FROM jobs WHERE id = ?').bind(lease!.id).first<{status:string;attempt:number;retry_after:string|null;error_code:string}>();
+    expect(row).toMatchObject({ status: 'queued', attempt: 0, retry_after: null, error_code: 'cleanup_paused:codex_isolation_probe_failed' });
+  });
+
   it('requires machine credentials for processor routes and keeps browser sign-in separate', async () => {
     const unauthorized = await handleProcessorRoute(new Request('https://reader.test/api/processor/claim', { method: 'POST', body: '{}' }), env, '/api/processor/claim');
     expect(unauthorized.status).toBe(401);

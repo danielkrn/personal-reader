@@ -132,7 +132,7 @@ export async function failJob(env: Env, jobId: string, token: string, code: stri
   const row = await env.DB.prepare('SELECT attempt FROM jobs WHERE id = ? AND status = \'processing\' AND lease_token = ? AND lease_expires_at > ?')
     .bind(jobId, token, timestamp).first<{ attempt: number }>();
   if (!row) return false;
-  const stagePaused = ['responses_authentication_failed', 'responses_backend_configuration_required', 'fact_check_backend_configuration_required', 'fact_check_policy_snapshot_unavailable', 'fact_check_input_client_not_configured'].includes(code);
+  const stagePaused = code.startsWith('cleanup_paused:') || code.startsWith('codex_') || ['responses_authentication_failed', 'responses_backend_configuration_required', 'fact_check_backend_configuration_required', 'fact_check_policy_snapshot_unavailable', 'fact_check_input_client_not_configured'].includes(code);
   const delay = stagePaused ? 0 : Math.max(retryDelay(row.attempt), Number.isFinite(retryAfterSeconds) ? Math.max(0, retryAfterSeconds!) * 1000 : 0);
   const terminal = !stagePaused && row.attempt >= 3;
   const result = await env.DB.prepare(`UPDATE jobs SET status = ?, lease_token = NULL, lease_expires_at = NULL,
