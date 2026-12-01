@@ -48,6 +48,10 @@ This uses your ChatGPT sign-in through a fresh, isolated Codex CLI process for e
 
 An optional Responses API cleanup backend requires `READER_CLEANUP_BACKEND=responses`, `READER_CLEANUP_MODEL` and processor-side `OPENAI_API_KEY`. Optional factual checks use the Responses API with web search and require matching `READER_FACT_CHECK_ENABLED=true` and `READER_FACT_CHECK_MODEL` settings on Worker and processor, plus processor-side `OPENAI_API_KEY`. They remain off pending live evidence review. `--codex` enables neither option.
 
+## Article and category API
+
+Submit URLs directly to the processing queue with `POST /api/articles`, track them at `GET /api/captures/:captureId`, and read/update/delete stored articles through the existing article routes. Categories support create, list, read, rename and delete. Requests use the existing private-access and same-origin rules. See [API reference and curl examples](API.md).
+
 ## Private Cloudflare deployment
 
 Hosting also requires a Cloudflare account, a D1 database, a private R2 bucket, Cloudflare Access, and a laptop for the processor. Replace the placeholder IDs and values in `wrangler.jsonc`; provision the resources and secrets yourself. Apply every migration, `0001.sql` through `0010_article_deletion.sql`, with `npx wrangler d1 migrations apply personal-reader --remote`, then run `npm run deploy`. Configure Access for the owner and add narrow bypass applications for `/api/telegram` and `/api/processor/*`: the Worker separately validates the Telegram secret/sender or processor bearer token. Do not bypass the rest of the API. Set `READER_PROCESSOR_URL` and `READER_PROCESSOR_TOKEN` on the laptop, matching the Worker URL and `PROCESSOR_TOKEN`, then run `npm run processor`.

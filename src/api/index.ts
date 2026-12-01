@@ -4,8 +4,8 @@ import { getArticle, listArticles, moveArticle, patchArticle } from './articles.
 import { receiveTelegram } from './telegram.ts';
 import { handleProcessorRoute, requestCleanup, requestFactCheck } from './jobs.ts';
 import { readArticleImage, readSourceObject, readCaptureArchive } from './source.ts';
-import { createCategory, listCategories } from './categories.ts';
-import { listUnpublishedCaptures } from './captures.ts';
+import { createCategory, deleteCategory, getCategory, listCategories, patchCategory } from './categories.ts';
+import { getCaptureStatus, listUnpublishedCaptures, submitCapture } from './captures.ts';
 import { readDiagnostics } from './diagnostics.ts';
 import { deleteArticle } from './article-deletion.ts';
 
@@ -25,7 +25,16 @@ export function createApp(authorize: RequestAuthorizer = accessResponse) {
       const includeArchived = url.searchParams.get('includeArchived') === 'true';
       return Response.json(await listArticles(env.DB, includeArchived, url.searchParams.get('q') ?? ''), { headers: { 'cache-control': 'private, no-store' } });
     }
+    if ((url.pathname === '/api/articles' || url.pathname === '/api/captures') && request.method === 'POST') {
+      if (request.headers.get('origin') !== url.origin) return jsonError('Same-origin request required', 403);
+      return submitCapture(request, env);
+    }
     if (url.pathname === '/api/captures/status' && request.method === 'GET') return Response.json(await listUnpublishedCaptures(env.DB), { headers: { 'cache-control': 'private, no-store' } });
+    const captureMatch = url.pathname.match(/^\/api\/captures\/([A-Za-z0-9_-]+)$/);
+    if (captureMatch && request.method === 'GET') {
+      const capture = await getCaptureStatus(env.DB, captureMatch[1]);
+      return capture ? Response.json(capture, { headers: { 'cache-control': 'private, no-store' } }) : jsonError('Capture not found', 404);
+    }
     if (url.pathname === '/api/diagnostics' && request.method === 'GET') return readDiagnostics(env, url);
     if (url.pathname === '/api/diagnostics/export' && request.method === 'GET') return readDiagnostics(env, url, true);
     const archiveMatch = url.pathname.match(/^\/api\/captures\/([A-Za-z0-9_-]+)\/source-archive$/);
@@ -33,6 +42,24 @@ export function createApp(authorize: RequestAuthorizer = accessResponse) {
     const archiveAssetMatch = url.pathname.match(/^\/api\/captures\/([A-Za-z0-9_-]+)\/source-archive\/(telegram|raw|document|image\/([A-Za-z0-9_-]+))$/);
     if(archiveAssetMatch&&request.method==='GET')return readCaptureArchive(env,archiveAssetMatch[1],archiveAssetMatch[3]?`image/${archiveAssetMatch[3]}`:archiveAssetMatch[2] as 'telegram'|'raw'|'document');
     if (url.pathname === '/api/categories' && request.method === 'GET') return Response.json(await listCategories(env.DB), { headers: { 'cache-control': 'private, no-store' } });
+    const categoryMatch = url.pathname.match(/^\/api\/categories\/([A-Za-z0-9_-]+)$/);
+    if (categoryMatch && request.method === 'GET') {
+      const category = await getCategory(env.DB, categoryMatch[1]);
+      return category ? Response.json(category, { headers: { 'cache-control': 'private, no-store' } }) : jsonError('Category not found', 404);
+    }
+    if (categoryMatch && request.method === 'DELETE') {
+      if (request.headers.get('origin') !== url.origin) return jsonError('Same-origin request required', 403);
+      return await deleteCategory(env.DB, categoryMatch[1]) ? new Response(null, { status: 204, headers: { 'cache-control': 'private, no-store' } }) : jsonError('Category not found', 404);
+    }
+    if (categoryMatch && request.method === 'PATCH') {
+      if (request.headers.get('origin') !== url.origin) return jsonError('Same-origin request required', 403);
+      if (request.headers.get('content-type')?.split(';')[0].trim().toLowerCase() !== 'application/json') return jsonError('Expected application/json', 415);
+      let payload: unknown; try { payload = await request.json(); } catch { return jsonError('Invalid JSON', 400); }
+      const category = await patchCategory(env.DB, categoryMatch[1], payload);
+      if (category === 'invalid') return jsonError('Expected only name: a nonempty single-line category name up to 80 characters', 400);
+      if (category === 'conflict') return jsonError('Category name already exists', 409);
+      return category ? Response.json(category, { headers: { 'cache-control': 'private, no-store' } }) : jsonError('Category not found', 404);
+    }
     const factCheckMatch = url.pathname.match(/^\/api\/articles\/([A-Za-z0-9_-]+)\/fact-check$/);
     if (factCheckMatch && request.method === 'POST') {
       if (request.headers.get('origin') !== url.origin) return jsonError('Same-origin request required', 403);

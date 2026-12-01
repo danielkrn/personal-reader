@@ -217,9 +217,15 @@ export async function patchArticle(db: D1Database, id: string, value: unknown, f
   const input = value as Record<string, unknown>;
   const entries = Object.entries(input) as [keyof ArticlePreferencesPatch, unknown][];
   if (entries.length === 0 || entries.some(([key, fieldValue]) => !Object.hasOwn(patchFields, key) || !patchFields[key].validate(fieldValue))) return 'invalid';
+  if (typeof input.categoryId === 'string' && !await db.prepare('SELECT id FROM categories WHERE id = ?').bind(input.categoryId).first<{ id: string }>()) return 'invalid';
   const assignments = entries.map(([key]) => `${patchFields[key].column} = ?`).join(', ');
   const values = entries.map(([key, fieldValue]) => patchFields[key].map ? patchFields[key].map(fieldValue) : fieldValue);
-  await db.prepare(`UPDATE articles SET ${assignments}, updated_at = CURRENT_TIMESTAMP WHERE id = ?`).bind(...values, id).run();
+  const categoryId = typeof input.categoryId === 'string' ? input.categoryId : null;
+  const categoryGuard = categoryId ? ' AND EXISTS (SELECT 1 FROM categories WHERE id = ?)' : '';
+  const updated = await db.prepare(`UPDATE articles SET ${assignments}, updated_at = CURRENT_TIMESTAMP WHERE id = ?${categoryGuard}`)
+    .bind(...values, id, ...(categoryId ? [categoryId] : [])).run();
+  // A concurrent category deletion must reject the entire patch, including other preferences.
+  if (categoryId && updated.meta?.changes === 0 && !await db.prepare('SELECT id FROM categories WHERE id = ?').bind(categoryId).first()) return 'invalid';
   return getArticle(db, id, factCheckEnabled);
 }
 
