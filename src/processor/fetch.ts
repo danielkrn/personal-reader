@@ -7,6 +7,7 @@ import type { SourceCapture } from '../shared/contracts.ts';
 import type { ArticleDocument } from '../shared/document.ts';
 import { imageSignature } from '../shared/images.ts';
 import { isRelevantArticleImage, selectArticleHtml, sourceForImage } from './content.ts';
+import { extractXArticle } from './x-article.ts';
 const HTML_LIMIT = 5 * 1024 * 1024;
 const IMAGE_LIMIT = 10 * 1024 * 1024;
 const MEDIA_WIRE_LIMIT = 28 * 1024 * 1024;
@@ -182,16 +183,71 @@ async function safeRequest(url: URL, limit: number, resolver: ResolveHost, trans
   catch (error) { if (error instanceof FetchError) throw error; throw new FetchError('source_unavailable'); }
 }
 
+async function fetchXArticleCapture(fxArticleUrl: URL, wrapperId: string, expectedArticleId: string | undefined, submittedUrl: string,
+  capturedAt: string, resolver: ResolveHost, transport: RequestBytes, signal?: AbortSignal, includeImages = true): Promise<SourceCapture | null> {
+  const articleResult = await safeRequest(fxArticleUrl, HTML_LIMIT, resolver, transport, signal);
+  const articleType = articleResult.headers['content-type']?.split(';')[0]?.trim().toLowerCase() ?? '';
+  const extracted = articleResult.status >= 200 && articleResult.status < 300 && articleType === 'application/json'
+    ? extractXArticle(articleResult.bytes, wrapperId, expectedArticleId) : null;
+  if (!extracted) return null;
+
+  const media: SourceCapture['media'] = [];
+  const warnings = new Set(extracted.document.warnings ?? []);
+  let wireBytes = 0;
+  const images = extracted.document.blocks.filter((block) => block.type === 'image');
+  for (const [index, rawBlock] of images.entries()) {
+    const block = rawBlock as Extract<ArticleDocument['blocks'][number], { type: 'image' }>;
+    const id = block.id;
+    const sourceUrl = block.sourceUrl;
+    if (index >= MAX_IMAGES || wireBytes >= MEDIA_WIRE_LIMIT) { warnings.add('image_payload_limit_reached'); continue; }
+    if (!sourceUrl) { warnings.add('one_or_more_images_unavailable'); continue; }
+    if (!includeImages) { warnings.add('one_or_more_images_unavailable'); continue; }
+    try {
+      const imageUrl = new URL(sourceUrl); imageUrl.searchParams.set('name', '4096x4096');
+      const image = await fetchPublicImage(imageUrl.href, { resolve: resolver, request: transport, signal });
+      const size = Math.ceil(image.bytes.byteLength / 3) * 4;
+      if (media.length >= MAX_IMAGES || wireBytes + size > MEDIA_WIRE_LIMIT) { warnings.add('image_payload_limit_reached'); continue; }
+      wireBytes += size;
+      media.push({ id, bytes: image.bytes, contentType: image.contentType, caption: block.caption, alt: block.alt, sourceUrl: imageUrl.href });
+      block.objectKey = id;
+      block.sourceUrl = imageUrl.href;
+    } catch (error) {
+      if (error instanceof FetchError && error.code === 'request_aborted') throw error;
+      warnings.add('one_or_more_images_unavailable');
+    }
+  }
+  if (!images.length && !extracted.document.blocks.length) warnings.add('article_body_not_found');
+  extracted.document.completeness = warnings.size ? 'incomplete' : 'complete';
+  if (warnings.size) extracted.document.warnings = [...warnings];
+  return {
+    submittedUrl, finalUrl: extracted.articleUrl, canonicalUrl: extracted.articleUrl,
+    captureUrl: fxArticleUrl.href, status: articleResult.status, contentType: 'application/json',
+    rawBytes: articleResult.bytes, rawHtml: null, text: null, document: extracted.document, media,
+    capturedAt, ...(warnings.size ? { incompleteReason: [...warnings][0] } : {}),
+  };
+}
+
 export async function fetchSource(url: string, options: { resolve?: ResolveHost; request?: RequestBytes; capturedAt?: string; signal?: AbortSignal; includeImages?: boolean } = {}): Promise<SourceCapture> {
   const resolver = options.resolve ?? systemResolve; const transport = options.request ?? nodeRequest;
   let current: URL;
   try { current = new URL(url); } catch { throw new FetchError('invalid_url'); }
   if (!['http:','https:'].includes(current.protocol) || current.username || current.password) throw new FetchError('unsafe_url');
   const submittedUrl = url;
-  const xStatus = ['x.com','www.x.com','twitter.com','www.twitter.com'].includes(current.hostname.toLowerCase())
-    ? current.pathname.match(/\/status\/(\d+)/) : null;
-  if (xStatus) {
-    const id = xStatus[1];
+  const isXHost = ['x.com','www.x.com','twitter.com','www.twitter.com'].includes(current.hostname.toLowerCase());
+  const articleAliasMatch = isXHost ? current.pathname.match(/^\/([A-Za-z0-9_]{1,15})\/article\/(\d+)\/?$/) : null;
+  const xArticleAlias = articleAliasMatch && articleAliasMatch[1].toLowerCase() !== 'i' ? articleAliasMatch : null;
+  const xStatus = isXHost ? current.pathname.match(/\/status\/(\d+)/) : null;
+  const xWrapperId = xArticleAlias?.[2] ?? xStatus?.[1] ?? null;
+  if (xArticleAlias && xWrapperId) {
+    const fxArticleUrl = new URL(`https://api.fxtwitter.com/status/${xWrapperId}`);
+    try {
+      const articleCapture = await fetchXArticleCapture(fxArticleUrl, xWrapperId, undefined, submittedUrl,
+        options.capturedAt ?? new Date().toISOString(), resolver, transport, options.signal, options.includeImages !== false);
+      if (articleCapture) return articleCapture;
+    } catch (error) { if (error instanceof FetchError && error.code === 'request_aborted') throw error; }
+  }
+  if (xWrapperId) {
+    const id = xWrapperId;
     const token = ((Number(id) / 1e15) * Math.PI).toString(36).replace(/(0+|\.)/g, '');
     const widgetUrl = new URL('https://cdn.syndication.twimg.com/tweet-result');
     widgetUrl.searchParams.set('id', id); widgetUrl.searchParams.set('lang', 'en'); widgetUrl.searchParams.set('token', token);
@@ -204,6 +260,31 @@ export async function fetchSource(url: string, options: { resolve?: ResolveHost;
         let payload: Record<string, unknown> | null = null;
         try { const parsed = JSON.parse(new TextDecoder().decode(rawBytes)); if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) payload = parsed as Record<string, unknown>; } catch { /* malformed public embed JSON falls through to ordinary page capture */ }
         if (payload && String(payload.id_str ?? payload.id ?? '') === id && typeof payload.text === 'string') {
+          const articlePointer = record(payload.article);
+          const articleRestId = typeof articlePointer?.rest_id === 'string' ? articlePointer.rest_id
+            : typeof articlePointer?.rest_id === 'number' && Number.isSafeInteger(articlePointer.rest_id) ? String(articlePointer.rest_id) : '';
+          const shouldFetchArticle = !xArticleAlias && /^\d{10,30}$/.test(articleRestId);
+          if (shouldFetchArticle) {
+            const fxArticleUrl = new URL(`https://api.fxtwitter.com/status/${id}`);
+            try {
+              const articleCapture = await fetchXArticleCapture(fxArticleUrl, id, articleRestId, submittedUrl,
+                options.capturedAt ?? new Date().toISOString(), resolver, transport, options.signal, options.includeImages !== false);
+              if (articleCapture) return articleCapture;
+            } catch (error) {
+              if (error instanceof FetchError && error.code === 'request_aborted') throw error;
+            }
+          }
+          // A wrapper that advertises an X Article must never be published as
+          // a complete short post if the full article body cannot be fetched.
+          if (articlePointer || xArticleAlias) {
+            const warning = 'long_post_body_unavailable';
+            const canonicalUrl = `https://x.com/i/status/${id}`;
+            const user = record(payload.user) ?? {};
+            const author = typeof user.name === 'string' && typeof user.screen_name === 'string' ? `${user.name} @${user.screen_name}` : null;
+            const publishedAt = typeof payload.created_at === 'string' && Number.isFinite(Date.parse(payload.created_at)) ? new Date(payload.created_at).toISOString() : null;
+            const document: ArticleDocument = { blocks: [{ id: 'post-text', type: 'paragraph', text: payload.text }], captureKind: 'fetched_link', completeness: 'incomplete', warnings: [warning], sourceMetadata: { title: null, author, siteName: 'X', publishedAt } };
+            return { submittedUrl, finalUrl: canonicalUrl, canonicalUrl, captureUrl: widgetUrl.href, status: 200, contentType: 'application/json', rawBytes, rawHtml, text: null, document, media: [], capturedAt: options.capturedAt ?? new Date().toISOString(), incompleteReason: warning };
+          }
           let selectedPayload = payload;
           let sourceBytes = rawBytes;
           let sourceUrl = widgetUrl.href;

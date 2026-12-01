@@ -146,6 +146,110 @@ describe('verbatim source extraction', () => {
     expect(doc.blocks[0]).not.toMatchObject({ text: 'Provider rewritten text must not be used' });
   });
 
+  it('fetches X Article wrappers by their status identity and keeps title, exact DraftJS text, cover, inline media order, and Unicode links', async () => {
+    const wrapperId = '2054989194414465222';
+    const articleId = '2054969837961519104';
+    const original = `https://x.com/mattepstein/article/${wrapperId}`;
+    const articleResponse = {
+      code: 200,
+      tweet: {
+        id: wrapperId,
+        url: `https://x.com/mattepstein/status/${wrapperId}`,
+        author: { name: 'Example Author', screen_name: 'example' },
+        created_at: '2026-11-30T12:00:00.000Z',
+        article: {
+          id: articleId,
+          title: 'Source article title',
+          created_at: '2026-11-30T12:00:00.000Z',
+          cover_media: { media_id: 'cover', media_info: { original_img_url: 'https://pbs.twimg.com/media/cover.jpg', original_img_width: 425, original_img_height: 170 } },
+          content: {
+            // Entries are deliberately out of key order: DraftJS keys are references, not array positions.
+            entityMap: [
+              { key: '8', value: { type: 'DIVIDER', mutability: 'Immutable', data: {} } },
+              { key: '5', value: { type: 'MEDIA', mutability: 'Immutable', data: { mediaItems: [{ mediaId: 'inline' }] } } },
+              { key: '2', value: { type: 'LINK', mutability: 'MUTABLE', data: { url: 'https://example.test/guide' } } },
+            ],
+            blocks: [
+              { key: 'a', type: 'unstyled', text: '😀 Read source', entityRanges: [{ key: 2, offset: 2, length: 4 }], inlineStyleRanges: [], data: {} },
+              { key: 'b', type: 'atomic', text: ' ', entityRanges: [{ key: 5, offset: 0, length: 1 }], inlineStyleRanges: [], data: {} },
+              { key: 'c', type: 'blockquote', text: 'Quoted wording stays exact.', entityRanges: [], inlineStyleRanges: [], data: {} },
+              { key: 'd', type: 'atomic', text: ' ', entityRanges: [{ key: 8, offset: 0, length: 1 }], inlineStyleRanges: [], data: {} },
+              { key: 'e', type: 'unstyled', text: 'Visit Shownmedia.com', entityRanges: [], inlineStyleRanges: [], data: { urls: [{ fromIndex: 6, toIndex: 20, text: 'Shownmedia.com' }] } },
+              { key: 'f', type: 'ordered-list-item', text: 'First step', entityRanges: [], inlineStyleRanges: [], data: { urls: [{ fromIndex: 0, toIndex: 5, text: 'First', url: 'https://guide.test/first' }] } },
+              { key: 'g', type: 'ordered-list-item', text: 'Second step', entityRanges: [], inlineStyleRanges: [], data: {} },
+            ],
+          },
+          media_entities: [{ media_id: 'inline', media_info: { original_img_url: 'https://pbs.twimg.com/media/inline.jpg', original_img_width: 764, original_img_height: 1200 } }],
+        },
+      },
+    };
+    const articleBytes = new TextEncoder().encode(JSON.stringify(articleResponse));
+    const imageBytes = Uint8Array.from([0x89,0x50,0x4e,0x47,0x0d,0x0a,0x1a,0x0a]);
+    const requested: string[] = [];
+    const source = await fetchSource(original, { resolve: async () => [{ address: '93.184.216.34', family: 4 }], request: async (target) => {
+      requested.push(target.href);
+      if (target.hostname === 'api.fxtwitter.com') return { status: 200, headers: { 'content-type': 'application/json' }, bytes: articleBytes };
+      return { status: 200, headers: { 'content-type': 'image/png' }, bytes: imageBytes };
+    } });
+    expect(requested.map((value) => new URL(value).hostname)).toEqual(['api.fxtwitter.com', 'pbs.twimg.com', 'pbs.twimg.com']);
+    expect(source).toMatchObject({ submittedUrl: original, finalUrl: `https://x.com/i/article/${articleId}`, canonicalUrl: `https://x.com/i/article/${articleId}`, captureUrl: `https://api.fxtwitter.com/status/${wrapperId}`, contentType: 'application/json' });
+    expect(source.rawBytes).toEqual(articleBytes);
+    expect(source.media.map((item) => item.id)).toEqual(['x-article-image-1', 'x-article-image-2']);
+    expect(source.document).toMatchObject({ completeness: 'complete', sourceMetadata: { title: 'Source article title', author: 'Example Author @example' }, blocks: [
+      { type: 'image', sourceUrl: 'https://pbs.twimg.com/media/cover.jpg?name=4096x4096', width: 425, height: 170, objectKey: 'x-article-image-1' },
+      { type: 'paragraph', text: '😀 Read source', links: [{ exactText: 'Read', url: 'https://example.test/guide', start: 3, end: 7 }] },
+      { type: 'image', sourceUrl: 'https://pbs.twimg.com/media/inline.jpg?name=4096x4096', width: 764, height: 1200, objectKey: 'x-article-image-2' },
+      { type: 'quote', text: 'Quoted wording stays exact.' },
+      { type: 'paragraph', text: 'Visit Shownmedia.com', links: [{ exactText: 'Shownmedia.com', url: 'https://shownmedia.com/', start: 6, end: 20 }] },
+      { type: 'list', ordered: true, items: ['First step', 'Second step'], links: [{ exactText: 'First', url: 'https://guide.test/first', start: 0, end: 5, itemIndex: 0 }] },
+    ] });
+  });
+
+  it('binds a status-linked X Article response to both the wrapper ID and syndicated article ID', async () => {
+    const original = 'https://x.com/example/status/2054989194414465222';
+    const syndication = new TextEncoder().encode(JSON.stringify({ id_str: '2054989194414465222', text: 'Short wrapper preview', article: { rest_id: '2054969837961519104' } }));
+    const invalidResponses = [
+      JSON.stringify({ code: 200, tweet: { id: '2054989194414465223', url: 'https://x.com/example/status/2054989194414465223', article: { id: '2054969837961519104', title: 'Wrong wrapper', content: { blocks: [{ type: 'unstyled', text: 'Wrong article body.' }] } } } }),
+      JSON.stringify({ code: 200, tweet: { id: '2054989194414465222', url: 'https://x.com/example/status/2054989194414465222', article: { id: '2054969837961519105', title: 'Wrong article', content: { blocks: [{ type: 'unstyled', text: 'Wrong article body.' }] } } } }),
+    ];
+    for (const invalid of invalidResponses) {
+      const source = await fetchSource(original, { resolve: async () => [{ address: '93.184.216.34', family: 4 }], request: async (target) => ({ status: 200, headers: { 'content-type': 'application/json' }, bytes: target.hostname === 'cdn.syndication.twimg.com' ? syndication : new TextEncoder().encode(invalid) }) });
+      expect(source.submittedUrl).toBe(original);
+      expect(source.document).toMatchObject({ completeness: 'incomplete', warnings: ['long_post_body_unavailable'], blocks: [{ type: 'paragraph', text: 'Short wrapper preview' }] });
+      expect(JSON.stringify(source.document)).not.toContain('Wrong article body.');
+    }
+  });
+
+  it('does not treat a direct X article entity ID as a tweet wrapper ID', async () => {
+    const url = 'https://x.com/i/article/2054969837961519104';
+    const requests: string[] = [];
+    const source = await fetchSource(url, { resolve: async () => [{ address: '93.184.216.34', family: 4 }], request: async (target) => {
+      requests.push(target.href);
+      return { status: 200, headers: { 'content-type': 'text/html' }, bytes: new TextEncoder().encode('<html><body><main>Sign in to X</main></body></html>') };
+    } });
+    expect(requests).toEqual([url]);
+    expect(extractDocument(source)).toMatchObject({ completeness: 'incomplete', blocks: [] });
+  });
+
+  it('keeps an article alias incomplete when FX fails even if the syndication preview is available', async () => {
+    const url = 'https://x.com/example/article/2054989194414465222';
+    const syndication = new TextEncoder().encode(JSON.stringify({ id_str: '2054989194414465222', text: 'Short wrapper preview', article: { rest_id: '2054969837961519104' } }));
+    const source = await fetchSource(url, { resolve: async () => [{ address: '93.184.216.34', family: 4 }], request: async (target) => target.hostname === 'api.fxtwitter.com'
+      ? { status: 503, headers: { 'content-type': 'application/json' }, bytes: new Uint8Array() }
+      : { status: 200, headers: { 'content-type': 'application/json' }, bytes: syndication } });
+    expect(source.document).toMatchObject({ completeness: 'incomplete', warnings: ['long_post_body_unavailable'], blocks: [{ type: 'paragraph', text: 'Short wrapper preview' }] });
+  });
+
+  it('marks unknown atomic entities incomplete without dropping the article text', async () => {
+    const url = 'https://x.com/example/article/2054989194414465222';
+    const response = new TextEncoder().encode(JSON.stringify({ code: 200, tweet: { id: '2054989194414465222', url: 'https://x.com/example/status/2054989194414465222', article: { id: '2054969837961519104', title: 'Source title', content: {
+      entityMap: [{ key: '0', value: { type: 'DIVIDER', data: {} } }, { key: '1', value: { type: 'MARKDOWN', data: {} } }],
+      blocks: [{ type: 'unstyled', text: 'Retained exact body.' }, { type: 'atomic', text: ' ', entityRanges: [{ key: 0, offset: 0, length: 1 }, { key: 1, offset: 0, length: 1 }] }],
+    } } } }));
+    const source = await fetchSource(url, { resolve: async () => [{ address: '93.184.216.34', family: 4 }], request: async () => ({ status: 200, headers: { 'content-type': 'application/json' }, bytes: response }) });
+    expect(source.document).toMatchObject({ completeness: 'incomplete', warnings: ['article_block_unavailable'], blocks: [{ type: 'paragraph', text: 'Retained exact body.' }] });
+  });
+
   it('marks a pointer-only note incomplete when public full text is unavailable', async () => {
     const id = '1234567890123456789'; const original = `https://x.com/example/status/${id}`;
     const preview = new TextEncoder().encode(JSON.stringify({ id_str: id, text: 'Visible preview only', note_tweet: { id }, user: { screen_name: 'example' } }));
