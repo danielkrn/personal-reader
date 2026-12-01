@@ -81,7 +81,7 @@ describe('GitHub repository capture and overview projection', () => {
     const detailResponse = await localApp.fetch(new Request(`${origin}/api/articles/${articleRow!.id}`, { headers: { host } }), env);
     expect(detailResponse.status).toBe(200);
     const detail = await detailResponse.json() as { title: string; sourceName: string; author: string | null; originalUrl: string; currentVersionId: string; document: ArticleDocument; cleanup: { repositoryOverview?: { text: string; sourceBlockIds: string[]; imageBlockIds: string[] } } | null };
-    expect(detail).toMatchObject({ title: 'acme/visualize', sourceName: 'GitHub', author: 'acme', originalUrl: submittedUrl });
+    expect(detail).toMatchObject({ title: 'Visualize', sourceName: 'GitHub', author: 'acme', originalUrl: submittedUrl });
     expect(detail.document.captureKind).toBe('fetched_link');
     expect(detail.document.repository).toMatchObject({ kind: 'github', name: 'acme/visualize', url: 'https://github.com/acme/visualize' });
     const repository = detail.document.repository!;

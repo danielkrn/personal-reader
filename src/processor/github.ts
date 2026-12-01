@@ -20,11 +20,11 @@ const ignored = 'script,style,noscript,template,svg,iframe,object,embed,form,nav
 const noisyImage = (image: Element) => {
   const src = image.getAttribute('src') ?? image.getAttribute('data-src') ?? '';
   const alt = image.getAttribute('alt') ?? '';
-  const context = [src, alt, image.getAttribute('title') ?? '', image.parentElement?.getAttribute('href') ?? '', image.parentElement?.getAttribute('class') ?? ''].join(' ');
-  return /(?:img\.shields\.io|shields\.io|badge|github\.com\/.*\/actions\/workflows\/.*\/badge|\/badge\/|sponsor|avatar|profile|gravatar|opencollective|buymeacoffee)/i.test(context) || /^(?:build|license|coverage|npm version|downloads|sponsor)(?:\s|:|$)/i.test(alt.trim());
+  const context = [src, alt, image.getAttribute('data-canonical-src') ?? '', image.getAttribute('title') ?? '', image.parentElement?.getAttribute('href') ?? '', image.parentElement?.getAttribute('class') ?? ''].join(' ');
+  return /(?:img\.shields\.io|shields\.io|badge|github\.com\/.*\/actions\/workflows\/.*\/badge|\/badge\/|sponsor|avatar|profile|gravatar|opencollective|buymeacoffee)/i.test(context) || /\blogo(?:\s+(?:mark|icon))?$/i.test(alt.trim()) || /^(?:build|license|coverage|npm version|downloads|sponsor)(?:\s|:|$)/i.test(alt.trim());
 };
 
-export interface GitHubSelection { html: string; name: string; url: string; owner: string; description: string | null; submittedUrl?: string }
+export interface GitHubSelection { html: string; name: string; title: string; url: string; owner: string; description: string | null; submittedUrl?: string }
 
 /** Select only GitHub's About description and rendered README. The repo file table is never a fallback. */
 export function selectGitHubRepository(rawHtml: string, url: string, submittedUrl?: string): GitHubSelection | null {
@@ -36,12 +36,15 @@ export function selectGitHubRepository(rawHtml: string, url: string, submittedUr
   const dom = new JSDOM(rawHtml, { url, runScripts: 'outside-only' });
   try {
     const doc = dom.window.document;
+    // GitHub's React sidebar uses hashed classes; its heading and adjacent paragraph are stable.
+    const aboutSibling = [...doc.querySelectorAll('h2')].find((heading) => heading.textContent?.trim() === 'About' && !heading.closest('#readme, article.markdown-body'))?.nextElementSibling;
     const candidates = [
       doc.querySelector('[data-testid="about-description"]'),
       doc.querySelector('#repository-container-header p.f4'),
       doc.querySelector('#repository-container-header [itemprop="about"]'),
       doc.querySelector('#repo-content-pjax-container [itemprop="about"]'),
       doc.querySelector('[itemprop="about"]'),
+      aboutSibling?.matches('p') ? aboutSibling : null,
     ];
     let description: string | null = null;
     for (const candidate of candidates) {
@@ -53,6 +56,8 @@ export function selectGitHubRepository(rawHtml: string, url: string, submittedUr
       if (meta && meta.length <= 1_000 && !genericDescriptions.test(meta)) description = meta;
     }
     const readme = doc.querySelector('#readme article.markdown-body') ?? doc.querySelector('#readme .markdown-body') ?? doc.querySelector('#readme') ?? doc.querySelector('article.markdown-body');
+    const readmeTitle = readme?.querySelector('h1')?.textContent?.trim().replace(/\s+/g, ' ');
+    const title = readmeTitle && Array.from(readmeTitle).length <= 120 && !/^(?:readme|introduction|overview|about)$/i.test(readmeTitle) && isRepositoryOverviewTextAllowed(readmeTitle) ? readmeTitle : identity.name;
     const headingText = (doc.querySelector('#repository-container-header h1, [data-testid="repository-name"], main h1')?.textContent ?? '').trim().replace(/\b(?:Public|Private)\b/gi, '').replace(/\s+/g, '').replace(/·.*/, '').toLowerCase();
     const headingProof = headingText === identity.name.replace(/\s+/g, '').toLowerCase();
     const nwo = doc.querySelector('meta[name="octolytics-dimension-repository_nwo"]')?.getAttribute('content')?.trim();
@@ -62,7 +67,7 @@ export function selectGitHubRepository(rawHtml: string, url: string, submittedUr
     if (!description && !readme) return null;
     const wrapper = doc.createElement('article');
     wrapper.setAttribute('data-github-repository', 'true');
-    const heading = doc.createElement('h1'); heading.textContent = identity.name; wrapper.append(heading);
+    const heading = doc.createElement('h1'); heading.textContent = title; wrapper.append(heading);
     if (description) { const p = doc.createElement('p'); p.setAttribute('data-repository-description', 'true'); p.textContent = description; wrapper.append(p); }
     if (readme) {
       const copy = readme.cloneNode(true) as Element;
@@ -81,18 +86,19 @@ export function selectGitHubRepository(rawHtml: string, url: string, submittedUr
     }
     if (!description && !wrapper.querySelector('.markdown-body, #readme')) return null;
     const sourceProvenance = submitted ? (submitted.url !== identity.url ? submitted.url : undefined) : submittedNormalized;
-    return { html: wrapper.outerHTML, ...identity, description, ...(sourceProvenance ? { submittedUrl: sourceProvenance } : {}) };
+    return { html: wrapper.outerHTML, ...identity, title, description, ...(sourceProvenance ? { submittedUrl: sourceProvenance } : {}) };
   } finally { dom.window.close(); }
 }
 
-const excludedSection = /\b(?:install(?:ation)?|getting started|quick start|setup|configuration|parameters?|options?|flags?|settings?|api reference|command[- ]line usage|cli usage|license|licence|contribut(?:e|ing)|code of conduct|security policy|table of contents|changelog|release notes|file list|repository structure|project structure|directory tree)\b/i;
+const excludedSection = /\b(?:install(?:ation)?|getting started|quick start|setup|configuration|parameters?|options?|flags?|settings?|api reference|usage|how to use|dev containers?|update|commands?|license|licence|contribut(?:e|ing)|code of conduct|security policy|table of contents|changelog|release notes|file list|repository structure|project structure|directory tree)\b/i;
 const contentNoise = /\b(?:sponsor(?:s|ed|ship|ships)?|advertis(?:e|ement|ing)|promotions?|promo code|affiliate|referral|coupon|discount|donate|buy now|subscribe|star this repo|follow us|sign up|support the project)\b|\b\d{1,3}%\s+off\b/i;
 const commandSyntax = /(?:^|\s)(?:npm\s+(?:install|run)|npx\s|yarn\s+(?:add|install)|pnpm\s+(?:add|install)|pip\s+install|cargo\s+(?:add|install)|git\s+clone|--[a-z][\w-]*(?:=|\s)|\$\s)/i;
 const operationalConfig = /^\s*(?:configure|set the|pass the|provide the|add the|enter the|choose the)\s+(?:(?:api|access|service|request|environment|endpoint|token|parameter|option|flag|setting|variable)\b)/i;
 const directInstruction = /^\s*(?:install|configure|set|pass|provide|add|enter|choose)\s+(?:the\s+)?(?:package|dependency|api|access|service|request|environment|endpoint|token|parameter|option|flag|setting|variable|command|configuration)\b/i;
 const hype = /\b(?:revolutionary|game changing|best in class|world class|ultimate|unleash|unlock|supercharge|amazing|incredible|seamlessly|cutting edge|next generation)\b/i;
+const companyPromotion = /\b(?:consultanc(?:y|ies)|consulting (?:firm|agency)|design and engineering (?:agency|studio)|hire us|our clients)\b/i;
 const pathLike = /^(?:[\w.-]+\/)+[\w./-]+(?:\.[A-Za-z0-9]{1,8})?$|^(?:package\.json|Cargo\.toml|pyproject\.toml|README(?:\.md)?|LICENSE(?:\.md)?)$/i;
-const useful = (value: string) => value.trim().length >= 24 && value.trim().length <= 1_000 && isRepositoryOverviewTextAllowed(value.replace(/\s+/g, ' ')) && !contentNoise.test(value) && !hype.test(value) && !pathLike.test(value.trim()) && !commandSyntax.test(value) && !operationalConfig.test(value) && !directInstruction.test(value) && !/^\s*(?:https?:\/\/|\[[^\]]+\]:)/i.test(value);
+const useful = (value: string) => value.trim().length >= 24 && value.trim().length <= 1_000 && isRepositoryOverviewTextAllowed(value.replace(/\s+/g, ' ')) && !contentNoise.test(value) && !hype.test(value) && !companyPromotion.test(value) && !pathLike.test(value.trim()) && !commandSyntax.test(value) && !operationalConfig.test(value) && !directInstruction.test(value) && !/^\s*(?:https?:\/\/|\[[^\]]+\]:)/i.test(value);
 
 function blockText(block: ArticleBlock): string {
   if (block.type === 'list') return block.items.join(' ');
@@ -134,7 +140,10 @@ export function repositorySourceForBlocks(selection: GitHubSelection, blocks: Ar
   }
   const fallback: string[] = [];
   let fallbackChars = 0;
-  for (const candidate of candidates) {
+  // A useful About description already stands alone. Do not append a slogan or an orphan list introduction.
+  const descriptionCandidate = candidates.find(candidate => candidate.type === 'paragraph' && candidate.text === selection.description);
+  const fallbackCandidates = descriptionCandidate ? [descriptionCandidate] : candidates.filter(candidate => candidate.type === 'paragraph' && !/[：:]$/.test(candidate.text));
+  for (const candidate of fallbackCandidates.length ? fallbackCandidates : candidates.filter(candidate => candidate.type === 'list')) {
     if (fallback.length >= 3 || fallbackChars + candidate.text.length > 1_000) continue;
     if (candidate.feature ? fallback.filter((id) => candidates.find((item) => item.id === id)?.feature).length >= 3 : fallback.filter((id) => !candidates.find((item) => item.id === id)?.feature).length >= 2) continue;
     fallback.push(candidate.id); fallbackChars += candidate.text.length;
@@ -146,7 +155,7 @@ export function withGitHubRepository(document: ArticleDocument, selection: GitHu
   return {
     ...document,
     captureKind: 'fetched_link',
-    sourceMetadata: { title: selection.name, author: selection.owner, siteName: 'GitHub', publishedAt: null },
+    sourceMetadata: { title: selection.title, author: selection.owner, siteName: 'GitHub', publishedAt: null },
     repository: repositorySourceForBlocks({ ...selection, submittedUrl: selection.submittedUrl }, document.blocks),
   };
 }

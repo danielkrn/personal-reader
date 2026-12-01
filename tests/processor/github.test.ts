@@ -12,9 +12,43 @@ const capture = (rawHtml: string, url = githubUrl): SourceCapture => ({
 });
 
 describe('GitHub repository capture', () => {
+  it('handles the current About layout without blank rows, branding, consultancy copy or nested usage evidence', () => {
+    const raw = `<main><meta name="octolytics-dimension-repository_nwo" content="acme/review-lens">
+      <section><h2><span>About</span></h2><p data-component="Text">Review Lens groups AI code changes into review topics.</p></section>
+      <article class="markdown-body"><h1>Review Lens</h1>
+      <p><img src="/acme/review-lens/raw/main/logo.svg" alt="Review Lens logo" width="96" height="96"></p>
+      <blockquote><p>Review the decisions behind code changes.</p></blockquote>
+      <p>A plugin for reviewing AI agent decisions, trade-offs and hidden side effects.</p>
+      <p><img src="/acme/review-lens/raw/main/review.jpg" alt="Review topics and comments"></p>
+      <p><img src="https://camo.githubusercontent.com/hash/encoded" data-canonical-src="https://cdn.example/badges/logo.svg" width="22" height="16" alt=""> Built by a design and engineering consultancy for startups.</p>
+      <h2>Usage</h2><h3>Install</h3><p>Install the plugin in your local development environment.</p>
+      <h3>Dev Containers</h3><p>Other IDEs may need these environment parameters.</p>
+      <h3>Update</h3><p>Then restart the session.</p><h3>Commands</h3><p>Replace the prefix when running each command.</p>
+      </article></main>`;
+    const doc = extractDocument(capture(raw, 'https://github.com/acme/review-lens'));
+    expect(doc.sourceMetadata?.title).toBe('Review Lens');
+    expect(doc.blocks.filter(block => 'text' in block && !block.text.trim())).toEqual([]);
+    expect(doc.blocks.filter(block => block.type === 'image').map(block => block.alt)).toEqual(['Review topics and comments']);
+    const byId = new Map(doc.blocks.map(block => [block.id, block]));
+    const evidence = doc.repository!.evidenceBlockIds.map(id => JSON.stringify(byId.get(id))).join(' ');
+    expect(evidence).toContain('AI agent decisions');
+    expect(evidence).not.toMatch(/consultancy|environment parameters|restart the session|prefix|Install the plugin/);
+    const fallback = doc.repository!.fallbackBlockIds.map(id => byId.get(id));
+    expect(fallback).toHaveLength(1);
+    expect(fallback.every(block => block?.type === 'paragraph')).toBe(true);
+  });
   it('accepts repository roots and rejects deceptive, credentialed, reserved, and subpath URLs', () => {
     for (const url of ['https://github.com/acme/widget', 'http://www.github.com/acme/widget.git/', 'https://github.com/Acme/Widget?x=1#readme']) expect(isGitHubRepositoryUrl(url)).toBe(true);
     for (const url of ['https://github.com.evil.test/acme/widget', 'https://github.com@evil.test/acme/widget', 'https://alice:secret@github.com/acme/widget', 'https://github.com:444/acme/widget', 'https://github.com/acme/widget/tree/main', 'https://github.com/login/foo', 'https://github.com/acme']) expect(isGitHubRepositoryUrl(url)).toBe(false);
+  });
+
+  it('does not strand a list introduction or mistake an illustrated logo benchmark for branding', () => {
+    const raw = '<article class="markdown-body"><h1>Review Lens</h1><p>Review Lens helps reviewers check the following:</p><ul><li>Find changes affecting multiple public API consumers.</li><li>Inspect decisions that introduce hidden side effects.</li></ul><img src="/output.jpg" alt="Logo recognition benchmark output"></article>';
+    const doc = extractDocument(capture(raw));
+    const fallback = doc.blocks.filter(block => doc.repository!.fallbackBlockIds.includes(block.id));
+    expect(fallback).toHaveLength(1);
+    expect(fallback[0].type).toBe('list');
+    expect(doc.repository!.imageBlockIds).toHaveLength(1);
   });
 
   it('captures only repository description and rendered README, with clean bounded IDs', () => {
@@ -32,7 +66,7 @@ describe('GitHub repository capture', () => {
       </article></div><section><h2>About</h2><p>License details and repository statistics</p></section></main></body></html>`;
     const doc = extractDocument(capture(raw));
     expect(doc.captureKind).toBe('fetched_link');
-    expect(doc.sourceMetadata).toEqual({ title: 'acme/widget', author: 'acme', siteName: 'GitHub', publishedAt: null });
+    expect(doc.sourceMetadata).toEqual({ title: 'Widget', author: 'acme', siteName: 'GitHub', publishedAt: null });
     expect(doc.blocks.some((block) => 'text' in block && /Navigation must never|Sponsored:|License details/i.test(block.text))).toBe(false);
     expect(doc.blocks.some((block) => block.type === 'image' && /diagram\.png/.test(block.sourceUrl ?? ''))).toBe(true);
     expect(doc.blocks.some((block) => block.type === 'image' && /shields\.io/.test(block.sourceUrl ?? ''))).toBe(false);

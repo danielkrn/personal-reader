@@ -71,6 +71,35 @@ async function selectValue(selector:string,value:string){const target=host.query
 afterEach(async () => { if (root) await act(async () => root!.unmount()); root = undefined; host?.remove(); if(originalClipboardDescriptor)Object.defineProperty(navigator,'clipboard',originalClipboardDescriptor);else delete (navigator as {clipboard?:Clipboard}).clipboard; vi.unstubAllGlobals(); vi.restoreAllMocks(); });
 
 describe('approved reader UI interactions', () => {
+  it('collapses blank legacy blocks and fully concealed passages and handles a failed stored image', async () => {
+    const savedDocument=detail.document;const savedCleanup=detail.cleanup;
+    detail.document={blocks:[
+      {id:'blank',type:'paragraph',text:'\n   \n'},
+      {id:'ad',type:'paragraph',text:' \nFollow us.\n '},
+      {id:'ad-list',type:'list',ordered:false,items:['Follow us.','   ']},
+      {id:'retained',type:'paragraph',text:'The exact useful wording.'},
+      {id:'failed',type:'image',objectKey:'articles/a1/failed.jpg',alt:'Review screenshot',caption:null,sourceUrl:'https://images.example/review.jpg'},
+    ]};
+    detail.cleanup={...savedCleanup!,decisions:[
+      {blockId:'ad',hide:true,quote:'Follow us.',reason:'promotion',confidence:.99},
+      {blockId:'ad-list',hide:true,quote:'Follow us.',reason:'promotion',confidence:.99},
+    ]};
+    const sourceBefore=JSON.stringify(detail.document);
+    try{
+      await mount(390,'/articles/a1');
+      for(const id of ['blank','ad','ad-list']) expect(host.querySelector<HTMLElement>(`[data-block-id="${id}"]`)?.hidden).toBe(true);
+      const figure=host.querySelector<HTMLElement>('[data-block-id="failed"]')!;
+      expect(figure.style.aspectRatio).toBe('');
+      await act(async()=>figure.querySelector('img')!.dispatchEvent(new Event('error')));
+      expect(figure.querySelector('img')).toBeNull();
+      expect(figure.querySelector('.image-unavailable')?.textContent).toContain('Image unavailable');
+      expect(figure.querySelector('a')?.href).toBe('https://images.example/review.jpg');
+      await click('.disclosure-button');
+      expect(host.querySelector<HTMLElement>('[data-block-id="ad"]')?.hidden).toBe(false);
+      expect(host.querySelector<HTMLElement>('[data-block-id="blank"]')?.hidden).toBe(true);
+      expect(JSON.stringify(detail.document)).toBe(sourceBefore);
+    }finally{detail.document=savedDocument;detail.cleanup=savedCleanup}
+  });
   it('uses only conservative repository fallback blocks before an overview is accepted', async () => {
     const savedDocument=detail.document;const savedCleanup=detail.cleanup;const savedOriginalUrl=detail.originalUrl;const savedCanonicalUrl=detail.canonicalUrl;
     detail.document={
@@ -291,7 +320,7 @@ describe('approved reader UI interactions', () => {
     expect(requests.some(r => r.method === 'PATCH' && r.body.archived === false)).toBe(true);
     expect(host.textContent).toContain('The exact source wording stays unchanged.');
     expect(host.querySelector('.original-notice')).toBeNull();
-    expect(host.querySelector('.prose figure')?.getAttribute('style')).toContain('aspect-ratio: 16 / 9');
+    expect(host.querySelector<HTMLElement>('.prose figure')?.style.aspectRatio).toBe('');
     expect(host.querySelector('.prose figure img')?.getAttribute('loading')).toBe('lazy');
     const partial=host.querySelector<HTMLElement>('[data-block-id="p2"]')!;
     const concealed=partial.querySelector<HTMLElement>('.concealed-passage')!;
@@ -656,10 +685,10 @@ describe('approved reader UI interactions', () => {
       expect(hidden.hidden).toBe(true);expect(hidden.querySelector('a')?.getAttribute('href')).toBe('https://fieldnotes.example/hidden');
       const unavailable=host.querySelector<HTMLElement>('[data-block-id="unavailable-image"]')!;
       const known=host.querySelector<HTMLElement>('[data-block-id="known-image"]')!;
-      expect(known.getAttribute('style')).toContain('aspect-ratio: 640 / 480');
+      expect(known.querySelector('img')?.getAttribute('style')).toContain('aspect-ratio: 640 / 480');
       expect(known.querySelector('img')?.getAttribute('width')).toBe('640');expect(known.querySelector('img')?.getAttribute('height')).toBe('480');
       expect(unavailable.querySelector('.image-unavailable')?.getAttribute('aria-label')).toBe('Unavailable diagram');
-      expect(unavailable.getAttribute('style')).toContain('aspect-ratio: 16 / 9');
+      expect(unavailable.style.aspectRatio).toBe('');
       expect(unavailable.textContent).toContain('Original diagram caption');
       expect(unavailable.querySelector('a.image-source')?.getAttribute('href')).toBe('https://images.example/original');
       await click('.disclosure-button');expect(hidden.hidden).toBe(false);

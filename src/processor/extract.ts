@@ -3,6 +3,7 @@ import { JSDOM } from 'jsdom';
 import type { ArticleBlock, ArticleDocument, ArticleLink, SourceCapture } from '../shared/contracts.ts';
 import { isLinkedInSourceUrl, isRelevantArticleImage, isXSourceUrl, selectArticleHtml, sourceForImage } from './content.ts';
 import { isGitHubHostUrl, isGitHubRepositoryUrl, selectGitHubRepository, withGitHubRepository } from './github.ts';
+import { imageDimensions } from './image-dimensions.ts';
 
 type ReadabilityResult = { title?: string; byline?: string | null; siteName?: string | null; publishedTime?: string | null; content?: string } | null;
 type ReadabilityClass = new (doc: Document, options?: Record<string, unknown>) => { parse(): ReadabilityResult };
@@ -143,7 +144,7 @@ export function extractDocument(capture: SourceCapture): ArticleDocument {
     try {
       const article = semanticHtml ? (articleDom.window.document.body.firstElementChild ?? articleDom.window.document.body) : articleDom.window.document.body;
       const blocks: ArticleBlock[] = []; let sequence = 0;
-      const title = github?.name || linkedInMetadata?.title || originalTitle || parsed?.title?.trim() || '';
+      const title = github?.title || linkedInMetadata?.title || originalTitle || parsed?.title?.trim() || '';
       if (title) {
         const titleNode = article.querySelector('h1');
         const titleLinks = titleNode ? trimRanges(rangedText(titleNode, url)).links : [];
@@ -154,12 +155,13 @@ export function extractDocument(capture: SourceCapture): ArticleDocument {
         const sourceUrl = sourceForImage(image, url);
         const associated = capture.media.find((media) => media.sourceUrl === sourceUrl);
         const dimension = (name: 'width'|'height') => { const value = Number(image.getAttribute(name)); return Number.isInteger(value) && value > 0 && value <= 10000 ? value : null; };
-        blocks.push({ id: `image-${++sequence}`, type: 'image', objectKey: associated?.id ?? '', alt: image.getAttribute('alt'), caption: caption ?? associated?.caption ?? null, sourceUrl, width: dimension('width'), height: dimension('height') });
+        const intrinsic = associated ? imageDimensions(associated.bytes) : null;
+        blocks.push({ id: `image-${++sequence}`, type: 'image', objectKey: associated?.bytes.byteLength ? associated.id : '', alt: image.getAttribute('alt'), caption: caption ?? associated?.caption ?? null, sourceUrl, width: intrinsic?.width ?? dimension('width'), height: intrinsic?.height ?? dimension('height') });
       };
       const pushInline = (nodes: Node[], type: 'paragraph' | 'quote' | 'code') => {
         let text = ''; const links: ArticleLink[] = [];
         const flush = () => {
-          if (!text) return;
+          if (!text.trim()) { text = ''; links.length = 0; return; }
           blocks.push({ id: `block-${++sequence}`, type, text, ...(links.length ? { links: [...links] } : {}) });
           text = ''; links.length = 0;
         };
@@ -253,7 +255,7 @@ export function extractDocument(capture: SourceCapture): ArticleDocument {
         if (tag === 'img') { pushImage(element, null); return; }
         if (tag === 'ul' || tag === 'ol') { emitList(element); return; }
         if (/^h[1-6]$/.test(tag)) {
-          const ranged = rangedText(element, url); const text = ranged.text; if (!text || (tag === 'h1' && text === title)) return;
+          const ranged = rangedText(element, url); const text = ranged.text; if (!text.trim() || (tag === 'h1' && text.trim() === title)) return;
           const links = ranged.links;
           const level: 2 | 3 = tag === 'h3' || tag === 'h4' || tag === 'h5' || tag === 'h6' ? 3 : 2;
           blocks.push({ id: `heading-${++sequence}`, type: 'heading', level, text, ...(links.length ? { links } : {}) }); return;

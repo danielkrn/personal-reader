@@ -20,6 +20,14 @@ function safeGitHubRepositoryUrl(value: string | null | undefined): string | nul
 }
 function blockText(block: ArticleBlock): string { return block.type === 'list' ? block.items.join('\n') : block.type === 'image' ? block.caption ?? '' : block.text; }
 type TextRange = { start: number; end: number };
+function visibleText(text: string, ranges: TextRange[]): string {
+  if (!ranges.length) return text;
+  let visible='';let end=0;
+  for(const range of [...ranges].sort((a,b)=>a.start-b.start)){
+    visible+=text.slice(end,Math.max(end,range.start));end=Math.max(end,range.end);
+  }
+  return visible+text.slice(end);
+}
 const positionWriteQueues=new Map<string,Promise<void>>();
 function serializePositionSave(articleId:string,save:()=>Promise<void>):Promise<void>{
   const previous=positionWriteQueues.get(articleId)??Promise.resolve();
@@ -48,6 +56,7 @@ function inlineText(text: string, links?: { exactText: string; url: string; star
 export default function Reader({ article, categories, onBack, onSave, onPositionSaveFailure, onCreateCategory, onRequestFactCheck, onDeleteArticle, onTechnicalDetails }: Props) {
   const [font, setFont] = useState(19); const [showOriginal, setShowOriginal] = useState(false); const [showHidden, setShowHidden] = useState(false); const [menu, setMenu] = useState<'more'|'appearance'|'organize'|'confirm-delete'|null>(null); const [saving, setSaving] = useState(false); const [error, setError] = useState(''); const [copyLinkStatus, setCopyLinkStatus] = useState(''); const [deletePending, setDeletePending] = useState(false); const deletePendingRef=useRef(false); deletePendingRef.current=deletePending; const [topicsText,setTopicsText]=useState(article.topics.join(', ')); const [categoryId,setCategoryId]=useState(article.categoryId??''); const [newCategory,setNewCategory]=useState(''); const restoring=useRef(false); const saveTimer=useRef<ReturnType<typeof setTimeout>|null>(null); const returnFocus=useRef<HTMLElement|null>(null);
   const [lightboxIndex, setLightboxIndex] = useState<number | null>(null);
+  const [failedImages, setFailedImages] = useState<Set<string>>(new Set());
   const [expandedClaims,setExpandedClaims]=useState<Set<number>>(new Set());
   const decisions = article.cleanup?.revisionId === article.currentVersionId ? article.cleanup.decisions : [];
   const validRepositoryDocument = isRepositoryDocument(article.document, article.originalUrl ?? article.canonicalUrl);
@@ -78,7 +87,7 @@ export default function Reader({ article, categories, onBack, onSave, onPosition
   const originalDisplayTitle = article.originalTitle ?? article.title;
   const firstBlock = article.document.blocks[0];
   const duplicateTitleHeading = article.title !== originalDisplayTitle && firstBlock?.type === 'heading' && firstBlock.text === originalDisplayTitle ? firstBlock : null;
-  const galleryImages = selectedRepositoryBlocks.flatMap((block) => block.type === 'image' && block.objectKey && !(concealedImages && !isRepository && hideDecisions(block).some(decision => !decision.quote)) ? [{ id: block.id, src: `/api/articles/${encodeURIComponent(article.id)}/images/${encodeURIComponent(block.objectKey.split('/').at(-1) ?? '')}`, alt: block.alt, caption: block.caption }] : []);
+  const galleryImages = selectedRepositoryBlocks.flatMap((block) => block.type === 'image' && block.objectKey && !failedImages.has(block.objectKey) && !(concealedImages && !isRepository && hideDecisions(block).some(decision => !decision.quote)) ? [{ id: block.id, src: `/api/articles/${encodeURIComponent(article.id)}/images/${encodeURIComponent(block.objectKey.split('/').at(-1) ?? '')}`, alt: block.alt, caption: block.caption }] : []);
   const update = async (patch: ArticlePreferencesPatch): Promise<boolean> => { setSaving(true);setError('');try{await onSave(article.id,patch);return true}catch{setError('Your changes could not be saved.');return false}finally{setSaving(false)} };
   const openMenu=(next:'more'|'appearance'|'organize'|'confirm-delete',opener?:HTMLElement)=>{if(!menu)returnFocus.current=opener??document.activeElement as HTMLElement|null;setMenu(next)};
   const copyArticleLink=async()=>{try{await navigator.clipboard.writeText(`${window.location.origin}${articlePath(article.id)}`);setCopyLinkStatus('Article link copied to clipboard.')}catch{setCopyLinkStatus('Could not copy the article link. You can copy it from the address bar.')}};
@@ -142,7 +151,9 @@ export default function Reader({ article, categories, onBack, onSave, onPosition
       const start=sourceText.indexOf(decision.quote!);
       return start>=0?[{start,end:start+decision.quote!.length}]:[];
     });
-    const common={'data-block-id':block.id,hidden:concealed&&(fullHidden||block===duplicateTitleHeading)};
+    const blank=block.type!=='image'&&!sourceText.trim();
+    const fullyConcealed=block.type!=='image'&&!visibleText(sourceText,quoteRanges).trim();
+    const common={'data-block-id':block.id,hidden:blank||(concealed&&(fullHidden||fullyConcealed||block===duplicateTitleHeading))};
     const content=(text:string,links?:{exactText:string;url:string}[],ranges:TextRange[]=quoteRanges)=>inlineText(text,links,ranges,concealed);
     let rendered:React.ReactNode;
     if(block.type==='heading'){const Tag=block.level===2?'h2':'h3';rendered=<Tag {...common}>{content(block.text,block.links)}</Tag>}
@@ -153,14 +164,14 @@ export default function Reader({ article, categories, onBack, onSave, onPosition
       const listItems=block.items.map((item,index)=>{
         const itemStart=offset,itemEnd=offset+item.length;offset=itemEnd+1;
         const ranges=quoteRanges.map(range=>({start:Math.max(0,range.start-itemStart),end:Math.min(item.length,range.end-itemStart)})).filter(range=>range.end>range.start);
-        const entireItemHidden=ranges.some(range=>range.start===0&&range.end===item.length);
+        const entireItemHidden=!visibleText(item,ranges).trim();
         const itemLinks=(block.links??[]).flatMap(link=>{
           if(link.itemIndex===index)return [{exactText:link.exactText,url:link.url,start:link.start,end:link.end}];
           if(link.itemIndex!==undefined)return [];
           const occurrences=block.items.flatMap((value,itemIndex)=>{const start=value.indexOf(link.exactText);return start>=0&&value.indexOf(link.exactText,start+1)<0?[{itemIndex,start}]:[]});
           return occurrences.length===1&&occurrences[0].itemIndex===index?[{exactText:link.exactText,url:link.url,start:occurrences[0].start,end:occurrences[0].start+link.exactText.length}]:[];
         });
-        return <li key={`${block.id}-${index}`} value={block.itemValues?.[index]??undefined} hidden={concealed&&entireItemHidden}>{content(item,itemLinks,ranges)}</li>;
+        return <li key={`${block.id}-${index}`} value={block.itemValues?.[index]??undefined} hidden={!item.trim()||(concealed&&entireItemHidden)}>{content(item,itemLinks,ranges)}</li>;
       });
       rendered=block.ordered?<ol {...common} start={block.start} className={block.continuation?'list-continuation':undefined}>{listItems}</ol>:<ul {...common} className={block.continuation?'list-continuation':undefined}>{listItems}</ul>;
     }
@@ -168,7 +179,8 @@ export default function Reader({ article, categories, onBack, onSave, onPosition
       const asset=block.objectKey.split('/').at(-1);
       const ratio=block.width&&block.height?`${block.width} / ${block.height}`:null;
       const galleryIndex=galleryImages.findIndex(image=>image.id===block.id);
-      rendered=<figure {...common} style={{aspectRatio:ratio??'16 / 9'}}>{block.objectKey?<button className="reader-image-trigger" type="button" aria-label={`Open image${block.caption?`: ${block.caption}`:''}`} onClick={()=>setLightboxIndex(galleryIndex)}><img src={`/api/articles/${encodeURIComponent(article.id)}/images/${encodeURIComponent(asset??'')}`} alt={block.alt??''} loading="lazy" width={block.width??undefined} height={block.height??undefined} style={{aspectRatio:ratio??'16 / 9'}}/></button>:<div className="image-unavailable" role="img" aria-label={block.alt??'Image unavailable'}><Icon name="image" /> Image unavailable</div>}<figcaption>{block.caption}{block.sourceUrl&&safeExternalUrl(block.sourceUrl)&&<a className="image-source" href={block.sourceUrl} target="_blank" rel="noreferrer">Image source</a>}</figcaption></figure>;
+      const sourceUrl=block.sourceUrl&&safeExternalUrl(block.sourceUrl);
+      rendered=<figure {...common}>{block.objectKey&&!failedImages.has(block.objectKey)?<button className="reader-image-trigger" type="button" aria-label={`Open image${block.caption?`: ${block.caption}`:''}`} onClick={()=>setLightboxIndex(galleryIndex)}><img src={`/api/articles/${encodeURIComponent(article.id)}/images/${encodeURIComponent(asset??'')}`} alt={block.alt??''} loading="lazy" width={block.width??undefined} height={block.height??undefined} style={ratio?{aspectRatio:ratio}:undefined} onError={()=>setFailedImages(current=>new Set([...current,block.objectKey]))}/></button>:<div className="image-unavailable" role="img" aria-label={block.alt??'Image unavailable'}><Icon name="image" /> Image unavailable</div>}{(block.caption||sourceUrl)&&<figcaption>{block.caption}{sourceUrl&&<a className="image-source" href={sourceUrl} target="_blank" rel="noreferrer">Image source</a>}</figcaption>}</figure>;
     }
     else rendered=<p {...common}>{content(block.text,block.links)}</p>;
     const markers=!repositoryClean&&article.assessmentsVisible&&article.factCheck?.revisionId===article.currentVersionId?article.factCheck.claims.map((claim,index)=>({claim,index})).filter(({claim})=>claim.blockId===block.id):[];
