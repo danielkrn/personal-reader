@@ -4,9 +4,7 @@ I kept saving interesting articles and posts from websites, LinkedIn and Telegra
 
 I wanted one private place to organise those saves and read them comfortably on my phone, without wading through ads, filler and self-promotion. Personal Reader collects them into a searchable library and uses optional AI cleanup to hide clutter, while keeping the original wording, useful images and source links. Hidden passages can be restored; useful storytelling stays.
 
-![Personal Reader wireframe with illustrative articles](docs/reader-preview.svg)
-
-Wireframe preview with illustrative articles.
+![Personal Reader articles and reading screens](docs/reader-preview.svg)
 
 ## How it works
 

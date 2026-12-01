@@ -1,5 +1,9 @@
 # Personal Reader operator handoff
 
+## Reader preview refinement · 1 December 2026
+
+Removed the promotional-style outer slogan and presentation captions from the README preview and SVG. Replaced hand-drawn screenshot icons with embedded Ionicons outline glyph paths converted from the official `@expo/vector-icons` 15.1.1 bundled font; the vector source has no runtime dependency. Glyphs used: `book-outline`, `folder-outline`, `search-outline`, `options-outline`, `time-outline`, `chevron-forward-outline`, `chevron-back-outline`, `bookmark-outline`, `archive-outline`, `ellipsis-horizontal-outline`, and `megaphone-outline`. Package provenance, font SHA-256 and MIT notices are recorded in `docs/reader-preview-icons-LICENSE.txt`. The canvas is cropped to 1120 × 888 around the screens; README alt text is neutral and the separate caption is removed. SVG XML parsing and `git diff --check` passed. Root rasterized the SVG with sharp and visually confirmed the clean two-screen layout, distinct toolbar controls, aligned icons, 11 symbol definitions/usages, and no remaining presentation caption text. No runtime application files changed.
+
 ## README motivation · 1 December 2026
 
 Updated the opening to explain the original problem: interesting saves from websites, LinkedIn and Telegram were rarely revisited. It now describes the goal of a private, searchable phone library with reversible clutter hiding that preserves exact source wording, useful images, links and storytelling. `git diff --check` passed; no tests were run for this prose-only change. The remainder of the README is unchanged.

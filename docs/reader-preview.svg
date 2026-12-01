@@ -1,32 +1,38 @@
-<svg xmlns="http://www.w3.org/2000/svg" width="1120" height="1000" viewBox="0 0 1120 1000" role="img" aria-labelledby="title description">
-  <title id="title">Personal Reader interface preview</title>
-  <desc id="description">Two dark mobile screens side by side: an Articles list and a practical guide to evaluating an AI agent before shipping it.</desc>
-  <rect width="1120" height="1000" fill="#111113"/>
+<svg xmlns="http://www.w3.org/2000/svg" width="1120" height="888" viewBox="0 0 1120 888" role="img" aria-labelledby="title description">
+  <title id="title">Personal Reader Articles and Reading</title>
+  <desc id="description">Articles list beside an article reading screen.</desc>
+  <!-- Ionicons outline paths from @expo/vector-icons 15.1.1; bundled Ionicons.ttf SHA-256 fa2ab7d2557819b2bfe5009e46844efa7170cf177be7735d43aa2ac1295f1d54. See reader-preview-icons-LICENSE.txt. -->
+  <defs>
+    <symbol id="i-book-outline" viewBox="0 0 24 24"><path fill="currentColor" d="M42 399Q47 400 61 400Q170 397 221 363Q229 358 239.5 348.0Q250 338 253 333Q256 329 256.0 329.0Q256 329 259 333Q262 338 272.5 348.0Q283 358 291 363Q332 390 411 398Q455 402 469 399Q482 397 490 386Q495 380 495.5 364.0Q496 348 496 224Q496 103 495.5 86.0Q495 69 491 63Q486 56 478.5 52.0Q471 48 453 48Q379 48 331 32Q299 22 276 -3Q265 -13 261.5 -15.0Q258 -17 251 -15Q248 -14 236 -3Q219 15 199 25Q154 46 67 47Q39 48 32 52Q24 57 20 65Q17 71 16.5 89.0Q16 107 16 225Q16 348 16.5 364.0Q17 380 22 386Q30 397 42 399ZM81 367Q67 368 57 368H48V224V80H54Q61 79 71.5 79.0Q82 79 100 78Q188 72 232 43L240 38V162Q240 266 239.5 279.0Q239 292 234 302Q227 316 215 327Q177 361 81 367ZM464 224V368H452Q418 367 384 362Q301 349 278 302Q273 292 272.5 279.0Q272 266 272 162Q272 162 272 38L280 43Q311 63 358 72Q400 79 440 79Q451 79 458 80Q458 80 464 80Z" transform="matrix(0.041666667 0 0 -0.041666667 1.3333333 20.005952)"/></symbol>
+    <symbol id="i-folder-outline" viewBox="0 0 24 24"><path fill="currentColor" d="M64 383Q66 384 112.0 383.5Q158 383 163 382Q172 379 192 366Q206 356 210 354L215 352H334Q430 351 443.5 350.5Q457 350 465 346Q488 335 494 310Q496 304 496 176Q496 70 495.5 55.0Q495 40 490 31Q484 18 471 9Q462 3 450 1Q445 0 256.0 0.0Q67 0 62 1Q50 3 41 9Q28 18 22 31Q17 40 16.5 56.0Q16 72 16.0 192.0Q16 312 16.5 328.0Q17 344 22 353Q30 369 46 377Q55 382 64 383ZM110 352H66L62 350Q54 346 50 337Q48 333 48 303V272H256H464V287Q464 302 462 306Q458 313 450 318L447 320H328Q209 320 205 322Q195 325 175 339Q159 349 156.0 350.0Q153 351 110 352ZM464 145V240H256H48V145V51L50 46Q54 37 64 34Q68 32 256.0 32.0Q444 32 448 34Q458 37 462 46Q462 46 464 51Z" transform="matrix(0.041666667 0 0 -0.041666667 1.3333333 19.993056)"/></symbol>
+    <symbol id="i-search-outline" viewBox="0 0 24 24"><path fill="currentColor" d="M207 399Q290 405 347 346Q401 288 393 210Q388 159 359 122L354 116L408 62Q462 8 463 4Q466 -5 459.5 -11.5Q453 -18 444 -15Q440 -14 386 40L332 94L326 89Q289 60 238 55Q171 48 117 89Q100 101 87 118Q44 171 48.5 238.5Q53 306 102 353Q147 395 207 399ZM237 367Q237 367 237 367Q212 370 189 364Q150 355 122 326Q88 293 82 246Q73 178 119 129Q161 86 221 86Q261 86 295 107Q331 129 349 167Q363 197 362 231Q361 260 349 285Q324 341 266 360Q252 365 237 367Z" transform="matrix(0.048091526 0 0 -0.048091526 -0.31193682 21.22411)"/></symbol>
+    <symbol id="i-options-outline" viewBox="0 0 24 24"><path fill="currentColor" d="M324 366Q339 370 353 365Q371 358 379 341L382 336H415Q448 336 452 335Q461 333 463.5 324.0Q466 315 459 309Q456 306 452.5 305.0Q449 304 415 304H381L380 301Q376 291 366 283Q342 263 314 277Q300 284 293 298L291 304H177Q63 304 59.5 305.0Q56 306 53 309Q46 315 48.5 324.0Q51 333 60 335Q64 336 177 336H291L293 342Q300 355 314 362Q319 365 324 366ZM344 333Q338 337 334 336Q333 336 331 335Q327 334 323.5 329.5Q320 325 320 320Q320 313 325.5 308.0Q331 303 338 304Q349 306 351.5 317.0Q354 328 344 333ZM166 239Q183 242 198 234Q212 227 219 214L221 208H335Q448 208 452 207Q461 205 463.5 196.0Q466 187 459 181Q456 178 452.5 177.0Q449 176 335 176H221L219 170Q216 165 210 159Q196 144 177 144Q159 144 146 155Q136 163 132 173L131 176H97Q63 176 59.5 177.0Q56 178 53 181Q46 187 48.5 196.0Q51 205 60 207Q64 208 97 208H130L132 212Q142 234 166 239ZM183 206Q170 213 163 200Q158 193 161.5 185.0Q165 177 174 176Q183 175 188.5 182.5Q194 190 191 198Q188 204 183 206ZM324 110Q339 114 353 109Q371 102 379 85L382 80H415Q448 80 452 79Q461 77 463.5 68.0Q466 59 459 53Q456 50 452.5 49.0Q449 48 415 48H381L380 45Q376 35 366 27Q342 7 314 21Q300 28 293 42L291 48H177Q63 48 59.5 49.0Q56 50 53 53Q46 59 48.5 68.0Q51 77 60 79Q64 80 177 80H291L293 86Q300 99 314 106Q319 109 324 110ZM344 77Q344 77 344 77Q338 81 334 80Q333 80 331 79Q327 78 323.5 73.5Q320 69 320 64Q320 57 325.5 52.0Q331 47 338 48Q349 50 351.5 61.0Q354 72 344 77Z" transform="matrix(0.048040455 0 0 -0.048040455 -0.29835651 21.200061)"/></symbol>
+    <symbol id="i-time-outline" viewBox="0 0 24 24"><path fill="currentColor" d="M241 399Q256 400 269 399Q351 394 407 335Q452 287 462 220Q464 210 464.0 192.0Q464 174 462 164Q454 109 421 66Q405 43 382 27Q339 -6 284 -14Q274 -16 256.0 -16.0Q238 -16 228 -14Q173 -6 130 27Q107 43 91 66Q58 109 50 164Q48 174 48.0 192.0Q48 210 50 220Q58 274 91 318Q107 340 130 357Q181 395 241 399ZM284 366Q278 367 261.5 367.5Q245 368 240 367Q212 364 193 356Q149 339 119.5 303.0Q90 267 82 219Q81 210 81.0 192.0Q81 174 82 165Q89 122 114.0 88.0Q139 54 178 34Q214 16 256.0 16.0Q298 16 334 34Q372 54 397.0 87.5Q422 121 430 164Q431 173 431.0 191.5Q431 210 430 219Q420 279 378 319Q338 356 284 366ZM252 335Q252 335 252 335Q258 337 263.5 334.0Q269 331 271 324Q272 321 272 257Q272 257 272 192H314Q355 192 359 190Q372 184 367 170Q364 162 355 160Q350 160 301 160Q301 160 252 160L248 162Q244 165 242 168Q242 168 240 171V246Q240 321 241 324Q243 333 252 335Z" transform="matrix(0.048076923 0 0 -0.048076923 -0.30769231 21.21875)"/></symbol>
+    <symbol id="i-chevron-forward-outline" viewBox="0 0 24 24"><path fill="currentColor" d="M179 359Q179 359 179 359Q187 361 195 357Q198 356 273 281Q335 220 343.5 210.0Q352 200 352.0 192.0Q352 184 343.5 174.0Q335 164 273 103Q213 43 203.0 34.0Q193 25 186 24Q177 23 169.5 29.0Q162 35 161 44Q159 52 163 59Q164 62 229 127Q229 127 294 192L229 257Q164 322 163 325Q159 332 161 340Q163 356 179 359Z" transform="matrix(0.059557572 0 0 -0.059557572 -3.2566648 23.420874)"/></symbol>
+    <symbol id="i-chevron-back-outline" viewBox="0 0 24 24"><path fill="currentColor" d="M322 359Q322 359 322 359Q329 361 337.0 357.5Q345 354 349 347Q355 336 349 325Q348 322 283 257Q283 257 218 192L283 127Q348 62 349 59Q353 52 351 44Q350 35 342.5 29.0Q335 23 326 24Q319 25 309.0 34.0Q299 43 239 103Q178 164 169.0 174.0Q160 184 160.0 192.0Q160 200 168.5 209.5Q177 219 237 279Q309 352 313.5 355.0Q318 358 322 359Z" transform="matrix(0.059546825 0 0 -0.059546825 -3.2439873 23.420617)"/></symbol>
+    <symbol id="i-bookmark-outline" viewBox="0 0 24 24"><path fill="currentColor" d="M145 414Q151 416 255.5 416.0Q360 416 366 414Q382 411 395.0 399.5Q408 388 412 373Q415 366 415.5 357.5Q416 349 416.0 164.5Q416 -20 415 -22Q412 -28 407 -30Q400 -34 393 -30Q390 -29 323 31L256 91L189 31Q122 -29 119 -30Q112 -34 105 -30Q100 -28 97 -22Q96 -20 96.0 164.5Q96 349 96.5 357.5Q97 366 100 373Q104 388 117.0 399.5Q130 411 145 414ZM365 381Q365 381 365 381L360 384H258Q157 384 153 383Q138 380 131 365Q131 365 128 360V190V20L187 72Q246 125 249.5 126.5Q253 128 256.0 128.0Q259 128 262.5 126.5Q266 125 325 72Q325 72 384 20V190V360L381 365Q376 376 365 381Z" transform="matrix(0.044642857 0 0 -0.044642857 0.57142857 20.571429)"/></symbol>
+    <symbol id="i-archive-outline" viewBox="0 0 24 24"><path fill="currentColor" d="M69 399Q74 400 259 400H444L450 398Q471 390 478 369Q480 364 480 349Q481 324 476 313Q469 299 454 292L448 289V162Q448 58 447.5 42.0Q447 26 443 18Q433 -5 409 -13L402 -16H256H111L104 -14Q79 -6 69 18Q65 26 64.5 42.0Q64 58 64 162V289L58 292Q43 299 36 313Q31 324 32 349Q33 374 45 386Q55 397 69 399ZM443 365 441 367 257 368Q73 368 71.5 367.5Q70 367 68 365Q64 361 64 344Q64 325 70 322Q73 320 256 320H439L442 322Q448 326 448 344Q448 361 443 365ZM415 160 416 288H256H96L97 160V32L99 28Q104 21 111 18L115 16H256H397L401 18Q408 21 413 28L415 32ZM250 239Q250 239 250 239Q256 241 262 239Q267 237 271 230Q272 227 272 173Q272 173 272 119L291 138Q310 157 313.0 158.5Q316 160 320 160Q328 160 333.0 153.0Q338 146 335 139Q334 135 298.5 100.0Q263 65 259.5 64.5Q256 64 252.5 64.5Q249 65 213.5 100.0Q178 135 177 139Q174 146 179.0 153.0Q184 160 192 160Q196 160 199.0 158.5Q202 157 221 138Q221 138 240 119V173Q240 227 241 230Q244 236 250 239Z" transform="matrix(0.044609665 0 0 -0.044609665 0.57992565 20.565056)"/></symbol>
+    <symbol id="i-ellipsis-horizontal-outline" viewBox="0 0 24 24"><path fill="currentColor" d="M85 239Q96 241 106 239Q125 235 137 218Q146 203 144 186Q141 169 129 158Q116 145 96.0 145.0Q76 145 63 158Q51 169 48 186Q46 203 55 218Q63 229 75 235Q81 238 85 239ZM244 238Q256 241 268 238Q280 236 290 226Q304 212 304.0 192.0Q304 172 290.0 158.0Q276 144 256.0 144.0Q236 144 222.0 158.0Q208 172 208.0 192.0Q208 212 222 226Q232 236 244 238ZM405 239Q416 241 426 239Q445 235 457 218Q466 203 464 186Q461 169 449 158Q436 145 416.0 145.0Q396 145 383 158Q371 169 368 186Q366 203 375 218Q383 229 395 235Q401 238 405 239ZM103 206Q98 209 94 208Q93 208 91 207Q84 206 81 198Q79 192 81 186Q85 176 96 176Q102 176 107.5 181.5Q113 187 111.5 195.0Q110 203 103 206ZM264 206Q256 210 249.0 206.5Q242 203 240 195Q239 186 245.5 180.0Q252 174 260 177Q272 180 272 192Q272 202 264 206ZM423 206Q423 206 423 206Q418 209 414 208Q413 208 411 207Q404 206 401 198Q399 192 401 186Q405 176 416 176Q422 176 428 181Q434 189 431 198Q429 203 423 206Z" transform="matrix(0.047993019 0 0 -0.047993019 -0.28621291 21.21466)"/></symbol>
+    <symbol id="i-megaphone-outline" viewBox="0 0 24 24"><path fill="currentColor" d="M408 414Q411 415 417 416Q436 416 445 399L448 393V328V262H451Q460 260 469 251Q480 240 480.0 224.0Q480 208 469 197Q458 186 450 186H448V122Q448 68 447.5 59.5Q447 51 442 45Q428 27 407 34Q401 36 381 58Q349 93 314 116Q277 141 246 144H240V132Q239 120 237 114Q229 99 213 97L209 96V91Q212 70 226 34Q237 7 237 0Q237 -16 224 -26Q218 -30 212.5 -31.0Q207 -32 183 -32Q148 -33 141 -29Q133 -26 130 -16Q128 -12 128 66V144H101Q71 144 63 149Q48 159 48 179Q48 184 44 188Q32 201 32.0 224.0Q32 247 44 260Q48 264 48 269Q48 279 52 287Q58 299 72 303Q76 304 160 304Q231 304 244.5 304.5Q258 305 271 310Q302 320 336 348Q366 372 392 401Q401 412 408 414ZM416 224Q416 266 416.0 302.0Q416 338 415.5 359.0Q415 380 415.0 380.0Q415 380 409 373Q383 343 348 316Q311 288 278 278L272 276V224V172L280 169Q341 149 408 76L416 68ZM96 224V272H88H80V224V176H88H96ZM240 224V272H184H128V224V176H184H240ZM208 136V144H184H160V72V0H183H205L204 2Q204 4 199 17Q179 65 176 100Q175 117 180 122Q185 128 199 128Q199 128 208 128Z" transform="matrix(0.044622936 0 0 -0.044622936 0.57652834 20.563141)"/></symbol>
+  </defs>
+  <rect width="1120" height="888" fill="#111113"/>
   <g font-family="-apple-system, BlinkMacSystemFont, Segoe UI, sans-serif">
-    <text x="40" y="60" fill="#f1f1f2" font-size="34" font-weight="520" letter-spacing="-1.1">Save it. Read it. Keep the original.</text>
-    <text x="42" y="91" fill="#a6a6af" font-size="13" letter-spacing=".15">Interface preview · illustrative articles</text>
 
     <!-- Articles screen -->
-    <g transform="translate(32 126)">
+    <g transform="translate(32 24)">
       <rect width="516" height="840" rx="19" fill="#151516" stroke="#343438"/>
       <path d="M1 72H515" stroke="#303033"/>
-      <g fill="none" stroke="#a3a3aa" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round">
-        <path d="M27 29v23M19 32a4 4 0 0 1 4-4h4v23h-4a4 4 0 0 0-4 4zM35 32a4 4 0 0 0-4-4h-4v23h4a4 4 0 0 1 4 4z"/>
-        <path d="M481 33h15l-1 16h-13zM481 33l4-5h7l4 5"/>
-      </g>
+      <svg x="16" y="24" width="24" height="24" viewBox="0 0 24 24" color="#a3a3aa" aria-hidden="true"><use href="#i-book-outline"/></svg>
+      <svg x="477" y="24" width="24" height="24" viewBox="0 0 24 24" color="#a3a3aa" aria-hidden="true"><use href="#i-folder-outline"/></svg>
       <text x="54" y="43" fill="#ececed" font-size="15" font-weight="550">Personal Reader</text>
 
       <text x="28" y="123" fill="#ececed" font-size="29" font-weight="520" letter-spacing="-.6">Articles</text>
       <text x="141" y="123" fill="#a3a3aa" font-size="14">5</text>
       <rect x="28" y="143" width="410" height="46" rx="8" fill="#1b1b1d" stroke="#303033"/>
-      <g fill="none" stroke="#a3a3aa" stroke-width="1.6" stroke-linecap="round">
-        <circle cx="48" cy="163" r="6.5"/><path d="m53 168 5 5"/>
-      </g>
+      <svg x="36" y="151" width="24" height="24" viewBox="0 0 24 24" color="#a3a3aa" aria-hidden="true"><use href="#i-search-outline"/></svg>
       <text x="68" y="168" fill="#92929a" font-size="14">Search articles</text>
       <rect x="446" y="143" width="42" height="46" rx="8" fill="#1b1b1d" stroke="#303033"/>
-      <g stroke="#a3a3aa" stroke-width="1.5" stroke-linecap="round">
-        <path d="M458 156h18M458 164h18M458 172h18"/><circle cx="464" cy="156" r="2.3" fill="#1b1b1d"/><circle cx="471" cy="164" r="2.3" fill="#1b1b1d"/><circle cx="461" cy="172" r="2.3" fill="#1b1b1d"/>
-      </g>
+      <svg x="455" y="154" width="24" height="24" viewBox="0 0 24 24" color="#a3a3aa" aria-hidden="true"><use href="#i-options-outline"/></svg>
       <text x="28" y="220" fill="#a3a3aa" font-size="12">Captured · newest first</text>
       <text x="456" y="220" fill="#bdbdc4" font-size="12">Change</text>
       <path d="M28 234H488" stroke="#303033"/>
@@ -60,23 +66,21 @@
         <text x="28" y="742" fill="#92929a" font-size="12">Outdoors <tspan fill="#626268">·</tspan> 27 Nov 2026</text>
         <path d="M28 760H488" stroke="#303033"/>
       </g>
-      <g fill="none" stroke="#92929a" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round">
-        <circle cx="39" cy="798" r="9"/><path d="M39 793v5l3 2"/><path d="m476 794 5 5 5-5"/>
-      </g>
+      <svg x="27" y="786" width="24" height="24" viewBox="0 0 24 24" color="#92929a" aria-hidden="true"><use href="#i-time-outline"/></svg>
+      <svg x="468" y="786" width="24" height="24" viewBox="0 0 24 24" color="#92929a" aria-hidden="true"><use href="#i-chevron-forward-outline"/></svg>
       <text x="57" y="802" fill="#a3a3aa" font-size="12">2 links waiting for your laptop</text>
     </g>
 
     <!-- Reading screen -->
-    <g transform="translate(572 126)">
+    <g transform="translate(572 24)">
       <rect width="516" height="840" rx="19" fill="#151516" stroke="#343438"/>
       <path d="M1 64H515" stroke="#303033"/>
-      <g fill="none" stroke="#a3a3aa" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round">
-        <path d="m24 24-7 8 7 8M18 32h17"/>
-        <path d="M394 23h15v19l-7.5-5-7.5 5z"/><path d="M425 24h18v16h-18zM429 20h10"/>
-        <path d="M465 32h.01M473 32h.01M481 32h.01" stroke-width="3"/>
-      </g>
+      <svg x="12" y="20" width="24" height="24" viewBox="0 0 24 24" color="#a3a3aa" aria-hidden="true"><use href="#i-chevron-back-outline"/></svg>
       <text x="43" y="36" fill="#bdbdc4" font-size="13">Articles</text>
-      <text x="460" y="36" fill="#bdbdc4" font-family="Georgia,serif" font-size="20">Aa</text>
+      <svg x="369" y="20" width="24" height="24" viewBox="0 0 24 24" color="#a3a3aa" aria-hidden="true"><use href="#i-bookmark-outline"/></svg>
+      <svg x="403" y="20" width="24" height="24" viewBox="0 0 24 24" color="#a3a3aa" aria-hidden="true"><use href="#i-archive-outline"/></svg>
+      <text x="441" y="37" fill="#bdbdc4" font-family="Georgia,serif" font-size="19">Aa</text>
+      <svg x="471" y="20" width="24" height="24" viewBox="0 0 24 24" color="#a3a3aa" aria-hidden="true"><use href="#i-ellipsis-horizontal-outline"/></svg>
 
       <text x="29" y="100" fill="#a3a3aa" font-size="12">Systems Journal</text>
       <text x="29" y="144" fill="#ececed" font-size="31" font-weight="520" letter-spacing="-.7">How to evaluate an AI agent</text>
@@ -84,9 +88,7 @@
       <text x="29" y="212" fill="#a3a3aa" font-size="12">Applied Systems Lab · 27 Nov 2026 · 6 min read</text>
 
       <rect x="29" y="235" width="458" height="75" rx="8" fill="#211f1c" stroke="#39352e"/>
-      <g fill="none" stroke="#d1ad74" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round">
-        <path d="m42 258 17-6v15l-17-5zM47 263l2 7h4l-2-8"/>
-      </g>
+      <svg x="40" y="250" width="22" height="22" viewBox="0 0 24 24" color="#d1ad74" aria-hidden="true"><use href="#i-megaphone-outline"/></svg>
       <text x="69" y="260" fill="#d1ad74" font-size="12" font-weight="550">Contains promotion</text>
       <text x="376" y="260" fill="#c2b5a1" font-size="11">Hide assessments</text>
       <text x="43" y="287" fill="#c0b8ad" font-size="12">A workshop mention is hidden; the practical evaluation guidance stays.</text>
@@ -109,7 +111,6 @@
         <text x="29" y="741">stop, then re-run the task set after changing prompts, tools, models</text>
         <text x="29" y="766">or policies. A successful demo alone is not enough.</text>
       </g>
-      <text x="29" y="811" fill="#92929a" font-size="11">Illustrative sample article · source text and attribution are preserved</text>
     </g>
   </g>
 </svg>
