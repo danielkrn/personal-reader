@@ -46,6 +46,7 @@ export interface ArticleSummary {
   topics: string[];
   manualOrder: number;
   readingPosition: ReadingPosition | null;
+  deletionPending?: boolean;
   searchMatchInHidden?: boolean;
 }
 export interface ArticleDetail extends ArticleSummary {
@@ -87,6 +88,7 @@ export interface D1Database { prepare(sql: string): D1Statement }
 export interface ObjectBucket {
   put(key: string, value: ArrayBuffer | ArrayBufferView | ReadableStream | string, options?: { httpMetadata?: { contentType?: string; contentDisposition?: string; cacheControl?: string }; customMetadata?: Record<string, string> }): Promise<unknown>;
   get(key: string): Promise<{ body: ReadableStream; httpMetadata?: { contentType?: string; contentDisposition?: string }; customMetadata?: Record<string, string> } | null>;
+  delete?(key: string | string[]): Promise<void>;
 }
 export interface Env {
   DB: D1Database;

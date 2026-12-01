@@ -1,10 +1,11 @@
 import type { ArticleDetail, ArticlePreferencesPatch, ArticleRow, ArticleSummary, ArticleVersionRow, D1Database } from '../shared/contracts.ts';
 
-type JoinedArticleVersion = ArticleRow & Omit<ArticleVersionRow, 'id' | 'article_id'> & { version_id: string };
+type JoinedArticleVersion = ArticleRow & Omit<ArticleVersionRow, 'id' | 'article_id'> & { version_id: string; deletion_pending?: number };
 type AcceptedAnalysisRow = { id: string; stage: string; input_hash: string; provenance_json: string; result_json: string; assessments_json: string };
 
 const SUMMARY_COLUMNS = `a.id, a.current_version_id, v.title, v.generated_title, v.source_name, v.author, v.published_at,
- a.captured_at, v.reading_minutes, a.archived, a.bookmarked, a.assessments_visible, a.category_id, a.topics_json, a.manual_order, a.reading_position_json`;
+ a.captured_at, v.reading_minutes, a.archived, a.bookmarked, a.assessments_visible, a.category_id, a.topics_json, a.manual_order, a.reading_position_json,
+ EXISTS(SELECT 1 FROM article_deletions d WHERE d.article_id = a.id AND d.state IN ('pending','failed')) AS deletion_pending`;
 
 function summary(row: JoinedArticleVersion): ArticleSummary {
   return {
@@ -13,7 +14,7 @@ function summary(row: JoinedArticleVersion): ArticleSummary {
     readingMinutes: row.reading_minutes, archived: row.archived === 1, bookmarked: row.bookmarked === 1,
     assessmentsVisible: row.assessments_visible === 1, categoryId: row.category_id,
     topics: JSON.parse(row.topics_json), manualOrder: row.manual_order,
-    readingPosition: row.reading_position_json ? JSON.parse(row.reading_position_json) : null,
+    readingPosition: row.reading_position_json ? JSON.parse(row.reading_position_json) : null, deletionPending: row.deletion_pending === 1,
   };
 }
 
@@ -50,7 +51,8 @@ export async function listArticles(db: D1Database, includeArchived: boolean, que
 }
 
 export async function getArticle(db: D1Database, id: string, factCheckEnabled = false): Promise<ArticleDetail | null> {
-  const row = await db.prepare(`SELECT a.*, v.id AS version_id, v.title, v.generated_title, v.source_name, v.author, v.published_at, v.reading_minutes, v.source_url, v.original_url, v.canonical_url, v.document_json
+  const row = await db.prepare(`SELECT a.*, v.id AS version_id, v.title, v.generated_title, v.source_name, v.author, v.published_at, v.reading_minutes, v.source_url, v.original_url, v.canonical_url, v.document_json,
+    EXISTS(SELECT 1 FROM article_deletions d WHERE d.article_id = a.id AND d.state IN ('pending','failed')) AS deletion_pending
     FROM articles a JOIN article_versions v ON v.id = a.current_version_id AND v.article_id = a.id
     WHERE a.id = ?`).bind(id).first<JoinedArticleVersion>();
   if (!row) return null;

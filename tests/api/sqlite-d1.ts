@@ -15,6 +15,7 @@ export class SQLiteD1 {
     this.db.exec(readFileSync(resolve(process.cwd(), 'migrations/0007_fact_check_active_job.sql'), 'utf8'));
     this.db.exec(readFileSync(resolve(process.cwd(), 'migrations/0008_capture_source_archive.sql'), 'utf8'));
     this.db.exec(readFileSync(resolve(process.cwd(), 'migrations/0009_diagnostic_events.sql'), 'utf8'));
+    this.db.exec(readFileSync(resolve(process.cwd(), 'migrations/0010_article_deletion.sql'), 'utf8'));
   }
   prepare(sql: string) {
     let values: unknown[] = [];
@@ -60,6 +61,7 @@ export function baseEnv() {
     async get(key: string) {
       const object = files.get(key); return object ? { body: new Response(object.bytes.slice().buffer as ArrayBuffer).body!, httpMetadata: { contentType: object.contentType, contentDisposition: object.disposition } } : null;
     },
+    async delete(key: string | string[]) { for (const item of Array.isArray(key) ? key : [key]) files.delete(item); },
   };
   return { DB, ARTICLE_FILES, files, ASSETS: { async fetch() { return new Response('asset'); } }, TELEGRAM_WEBHOOK_SECRET: 'hook-secret', TELEGRAM_ALLOWED_SENDERS: '42', PROCESSOR_TOKEN: 'processor-secret' };
 }

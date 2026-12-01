@@ -111,6 +111,86 @@ describe('verbatim source extraction', () => {
     expect(doc.sourceMetadata).toMatchObject({ author: 'Alex Vacca @itsalexvacca', siteName: 'X', publishedAt: '2026-11-25T22:01:00.000Z' });
   });
 
+  it('prefers a full note body when public syndication includes it', async () => {
+    const noteText = 'Full note body 😀 with https://t.co/a'; const noteStart = noteText.indexOf('https://t.co/a');
+    const body = { id_str: '1234567890123456789', text: 'Short preview', note_tweet: { text: noteText, display_text_range: [0, noteText.length], entities: { urls: [{ url: 'https://t.co/a', expanded_url: 'https://example.test/guide', indices: [noteStart, noteText.length] }] } }, user: { screen_name: 'example' } };
+    const raw = new TextEncoder().encode(JSON.stringify(body));
+    const source = await fetchSource('https://x.com/example/status/1234567890123456789', { resolve: async () => [{ address: '93.184.216.34', family: 4 }], request: async () => ({ status: 200, headers: { 'content-type': 'application/json' }, bytes: raw }) });
+    expect(extractDocument(source)).toMatchObject({ completeness: 'complete', blocks: [{ type: 'paragraph', text: noteText, links: [{ exactText: 'https://t.co/a', url: 'https://example.test/guide', start: noteStart, end: noteText.length }] }] });
+    expect(source.rawBytes).toEqual(raw);
+  });
+
+  it('uses the bounded public FX fallback only for a pointer-only note and retains raw text plus verified link facets', async () => {
+    const id = '1234567890123456789'; const original = `https://x.com/example/status/${id}?s=35`;
+    const preview = new TextEncoder().encode(JSON.stringify({ id_str: id, text: 'Short preview…', note_tweet: { id }, user: { screen_name: 'example' } }));
+    const full = '😀 First entry https://t.co/a\nSecond entry, exact.';
+    const linkStart = full.indexOf('https://t.co/a');
+    const fxRaw = new TextEncoder().encode(JSON.stringify({ code: 200, tweet: { id, url: `https://x.com/example/status/${id}`, is_note_tweet: true, quote: { url: 'https://x.com/quoted/status/9876543210987654321', article: { title: 'Quoted article title', preview_text: 'Do not import this preview body.' } }, raw_text: { text: full, display_text_range: [0, full.length], facets: [
+      { indices: [linkStart, linkStart + 'https://t.co/a'.length], original: 'https://t.co/a', replacement: 'https://example.test/guide' },
+      { indices: [0, 4], original: 'stale', replacement: 'https://example.test/wrong' },
+    ] }, text: 'Provider rewritten text must not be used', author: { name: 'Example Author', screen_name: 'example' } } }));
+    const calls: string[] = [];
+    const source = await fetchSource(original, { resolve: async () => [{ address: '93.184.216.34', family: 4 }], request: async (target) => {
+      calls.push(target.href);
+      if (target.hostname === 'cdn.syndication.twimg.com') return { status: 200, headers: { 'content-type': 'application/json' }, bytes: preview };
+      return { status: 200, headers: { 'content-type': 'application/json' }, bytes: fxRaw };
+    } });
+    const doc = extractDocument(source);
+    expect(calls.map((value) => new URL(value).hostname)).toEqual(['cdn.syndication.twimg.com', 'api.fxtwitter.com']);
+    expect(source).toMatchObject({ submittedUrl: original, captureUrl: `https://api.fxtwitter.com/example/status/${id}`, contentType: 'application/json', rawHtml: null });
+    expect(source.rawBytes).toEqual(fxRaw);
+    expect(doc.completeness).toBe('complete');
+    expect(doc.blocks[0]).toMatchObject({ type: 'paragraph', text: full, links: [{ exactText: 'https://t.co/a', url: 'https://example.test/guide', start: linkStart, end: linkStart + 'https://t.co/a'.length }] });
+    expect(doc.blocks[1]).toMatchObject({ type: 'paragraph', text: 'Quoted article title', links: [{ exactText: 'Quoted article title', url: 'https://x.com/quoted/status/9876543210987654321' }] });
+    expect(JSON.stringify(doc)).not.toContain('Do not import this preview body.');
+    expect(doc.blocks[0]).not.toMatchObject({ text: 'Provider rewritten text must not be used' });
+  });
+
+  it('marks a pointer-only note incomplete when public full text is unavailable', async () => {
+    const id = '1234567890123456789'; const original = `https://x.com/example/status/${id}`;
+    const preview = new TextEncoder().encode(JSON.stringify({ id_str: id, text: 'Visible preview only', note_tweet: { id }, user: { screen_name: 'example' } }));
+    const source = await fetchSource(original, { resolve: async () => [{ address: '93.184.216.34', family: 4 }], request: async (target) => {
+      if (target.hostname === 'cdn.syndication.twimg.com') return { status: 200, headers: { 'content-type': 'application/json' }, bytes: preview };
+      return { status: 503, headers: { 'content-type': 'application/json' }, bytes: new Uint8Array() };
+    } });
+    expect(source.rawBytes).toEqual(preview);
+    expect(extractDocument(source)).toMatchObject({ completeness: 'incomplete', warnings: ['long_post_body_unavailable'], blocks: [{ type: 'paragraph', text: 'Visible preview only' }] });
+  });
+
+  it('rejects a matching but still truncated provider preview and preserves the official preview as incomplete', async () => {
+    const id = '1234567890123456789'; const original = `https://x.com/example/status/${id}`;
+    const previewText = 'Short preview';
+    const preview = new TextEncoder().encode(JSON.stringify({ id_str: id, text: previewText, note_tweet: { id }, user: { screen_name: 'example' } }));
+    const fx = new TextEncoder().encode(JSON.stringify({ code: 200, tweet: { id, url: `https://x.com/example/status/${id}`, is_note_tweet: true, raw_text: { text: previewText, display_text_range: [0, previewText.length] } } }));
+    const source = await fetchSource(original, { resolve: async () => [{ address: '93.184.216.34', family: 4 }], request: async (target) => ({ status: 200, headers: { 'content-type': 'application/json' }, bytes: target.hostname === 'cdn.syndication.twimg.com' ? preview : fx }) });
+    expect(source.rawBytes).toEqual(preview);
+    expect(extractDocument(source)).toMatchObject({ completeness: 'incomplete', warnings: ['long_post_body_unavailable'], blocks: [{ type: 'paragraph', text: previewText }] });
+  });
+
+  it('keeps all raw provider text when its display range is stale and marks the capture incomplete', async () => {
+    const id = '1234567890123456789'; const original = `https://x.com/example/status/${id}`;
+    const preview = new TextEncoder().encode(JSON.stringify({ id_str: id, text: 'Preview', note_tweet: { id }, user: { screen_name: 'example' } }));
+    const fullText = 'Full source text must stay intact.';
+    const fx = new TextEncoder().encode(JSON.stringify({ code: 200, tweet: { id, url: `https://x.com/example/status/${id}`, is_note_tweet: true, raw_text: { text: fullText, display_text_range: [0, 7] } } }));
+    const source = await fetchSource(original, { resolve: async () => [{ address: '93.184.216.34', family: 4 }], request: async (target) => ({ status: 200, headers: { 'content-type': 'application/json' }, bytes: target.hostname === 'cdn.syndication.twimg.com' ? preview : fx }) });
+    expect(source.rawBytes).toEqual(fx);
+    expect(extractDocument(source)).toMatchObject({ completeness: 'incomplete', warnings: ['long_post_range_uncertain'], blocks: [{ type: 'paragraph', text: fullText }] });
+  });
+
+  it('does not trust an FX response whose status code or URL identifies a different result', async () => {
+    const id = '1234567890123456789'; const original = `https://x.com/example/status/${id}`;
+    const preview = new TextEncoder().encode(JSON.stringify({ id_str: id, text: 'Preview', note_tweet: { id }, user: { screen_name: 'example' } }));
+    const invalidResponses = [
+      new TextEncoder().encode(JSON.stringify({ code: 200, tweet: { id, url: 'https://x.com/example/status/9876543210987654321', is_note_tweet: true, raw_text: { text: 'Some longer text.', display_text_range: [0, 17] } } })),
+      new TextEncoder().encode(JSON.stringify({ code: 404, tweet: { id, url: `https://x.com/example/status/${id}`, is_note_tweet: true, raw_text: { text: 'Some longer text.', display_text_range: [0, 17] } } })),
+    ];
+    for (const fx of invalidResponses) {
+      const source = await fetchSource(original, { resolve: async () => [{ address: '93.184.216.34', family: 4 }], request: async (target) => ({ status: 200, headers: { 'content-type': 'application/json' }, bytes: target.hostname === 'cdn.syndication.twimg.com' ? preview : fx }) });
+      expect(source.rawBytes).toEqual(preview);
+      expect(extractDocument(source)).toMatchObject({ completeness: 'incomplete', warnings: ['long_post_body_unavailable'], blocks: [{ type: 'paragraph', text: 'Preview' }] });
+    }
+  });
+
   it('marks an X login shell incomplete but keeps a real target post even if its wording mentions signing in', () => {
     const url = 'https://x.com/person/status/1234567890123456789/photo/1';
     const shell = '<html><body><main><h1>Post</h1><p>Log in to X</p><p>Sign up</p><p>Conversation</p><button>Accept all cookies</button></main></body></html>';

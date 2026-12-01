@@ -15,3 +15,4 @@
 .search .clear-search[hidden]{display:none}.toolbar-button[aria-pressed="true"]{background:#323236}
 .library-utilities{display:flex;align-items:center;gap:8px}.technical-details-trigger{width:44px;padding:0}
 .prose .list-continuation{list-style:none;padding-inline-start:0;margin-inline-start:0}
+.prose p{white-space:pre-wrap}

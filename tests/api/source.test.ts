@@ -157,7 +157,7 @@ describe('immutable source publication and object retrieval', () => {
       const restored=baseEnv();const stored=new Map<string,{bytes:Uint8Array;httpMetadata:{contentType:string;contentDisposition:string;cacheControl?:string}}>();
       try{
         const query=async(statement:string,params:unknown[])=>{
-          if(statement==='SELECT name FROM d1_migrations')return ['0001.sql','0002_capture_raw_telegram_update.sql','0003_original_url_nullable.sql','0004_cleanup_policy_snapshot.sql','0005_reading_position.sql','0006_plain_text_search.sql','0007_fact_check_active_job.sql','0008_capture_source_archive.sql','0009_diagnostic_events.sql'].map(name=>({name}));
+          if(statement==='SELECT name FROM d1_migrations')return ['0001.sql','0002_capture_raw_telegram_update.sql','0003_original_url_nullable.sql','0004_cleanup_policy_snapshot.sql','0005_reading_position.sql','0006_plain_text_search.sql','0007_fact_check_active_job.sql','0008_capture_source_archive.sql','0009_diagnostic_events.sql','0010_article_deletion.sql'].map(name=>({name}));
           const prepared=restored.DB.prepare(statement).bind(...params);if(statement.startsWith('SELECT'))return(await prepared.all()).results;await prepared.run();return[];
         };
         const result=await runRestore({directory:backupDir,accountId:'fedcba9876543210',bucket:'personal-reader-recovery',databaseId:'fedcba9876543210',transport:{query,async getObject(key){return stored.get(key)??null;},async putObject(key,object){stored.set(key,{bytes:object.bytes.slice(),httpMetadata:{...object.httpMetadata}});await restored.ARTICLE_FILES.put(key,object.bytes,{httpMetadata:object.httpMetadata});}}});

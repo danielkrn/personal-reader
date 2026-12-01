@@ -7,6 +7,7 @@ import { readArticleImage, readSourceObject, readCaptureArchive } from './source
 import { createCategory, listCategories } from './categories.ts';
 import { listUnpublishedCaptures } from './captures.ts';
 import { readDiagnostics } from './diagnostics.ts';
+import { deleteArticle } from './article-deletion.ts';
 
 const jsonError = (error: string, status: number) => Response.json({ error }, { status });
 
@@ -61,6 +62,11 @@ export function createApp(authorize: RequestAuthorizer = accessResponse) {
     if (match && request.method === 'GET') {
       const article = await getArticle(env.DB, match[1], env.READER_FACT_CHECK_ENABLED === 'true' && !!env.READER_FACT_CHECK_MODEL);
       return article ? Response.json(article, { headers: { 'cache-control': 'private, no-store' } }) : jsonError('Article not found', 404);
+    }
+    if (match && request.method === 'DELETE') {
+      if (request.headers.get('origin') !== url.origin) return jsonError('Same-origin request required', 403);
+      try { return await deleteArticle(env, match[1]); }
+      catch { return jsonError('Article deletion is incomplete; retry to finish cleanup', 503); }
     }
     const sourceMatch = url.pathname.match(/^\/api\/articles\/([A-Za-z0-9_-]+)\/source\/(raw|document|telegram)$/);
     if (sourceMatch && request.method === 'GET') {

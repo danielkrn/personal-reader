@@ -97,6 +97,77 @@ function withTimeout<T>(promise: Promise<T>, milliseconds: number, code: string,
   return Promise.race([promise, timeout, aborted]).finally(() => { clearTimeout(timer); if (onAbort) signal?.removeEventListener('abort', onAbort); });
 }
 
+function record(value: unknown): Record<string, unknown> | null {
+  return value && typeof value === 'object' && !Array.isArray(value) ? value as Record<string, unknown> : null;
+}
+
+function noteBody(payload: Record<string, unknown>): { text: string; range?: unknown; urls?: unknown[] } | null {
+  const note = record(payload.note_tweet);
+  const result = record(record(note?.note_tweet_results)?.result) ?? record(record(note?.result));
+  const extended = record(payload.extended_tweet);
+  const previewLength = typeof payload.text === 'string' ? payload.text.length : 0;
+  for (const candidate of [result, record(result?.note_tweet), record(note?.note_tweet), note, extended, payload]) {
+    const text = typeof candidate?.full_text === 'string' ? candidate.full_text : candidate && typeof candidate.text === 'string' && candidate !== payload && candidate.text.length > previewLength ? candidate.text : null;
+    if (candidate && text) {
+      const entities = record(candidate.entities) ?? record(candidate.entity_set);
+      return { text, range: candidate.display_text_range ?? candidate.display_range, urls: Array.isArray(entities?.urls) ? entities.urls : [] };
+    }
+  }
+  if (typeof payload.full_text === 'string' && payload.full_text.length) return { text: payload.full_text, range: payload.display_text_range, urls: Array.isArray(record(payload.entities)?.urls) ? record(payload.entities)?.urls as unknown[] : [] };
+  return null;
+}
+
+function fxNotePayload(bytes: Uint8Array, id: string, previewLength: number): { payload: Record<string, unknown>; text: string; completeRange: boolean; relatedReference?: { text: string; url: string } } | null {
+  let root: Record<string, unknown> | null;
+  try { root = record(JSON.parse(new TextDecoder().decode(bytes))); } catch { return null; }
+  if (root?.code !== 200) return null;
+  const tweet = record(root.tweet);
+  if (!tweet || String(tweet.id ?? '') !== id || tweet.is_note_tweet !== true) return null;
+  try {
+    const sourceUrl = new URL(String(tweet.url ?? ''));
+    if (!['x.com', 'www.x.com', 'twitter.com', 'www.twitter.com'].includes(sourceUrl.hostname.toLowerCase()) || !new RegExp(`(?:^|/)status/${id}/?$`).test(sourceUrl.pathname)) return null;
+  } catch { return null; }
+  const rawText = record(tweet.raw_text);
+  if (typeof rawText?.text !== 'string' || rawText.text.length <= previewLength || rawText.text.length > 100_000) return null;
+  const text = rawText.text;
+  const range = rawText.display_text_range;
+  const completeRange = Array.isArray(range) && range.length === 2 && range[0] === 0 && range[1] === text.length;
+  const facets = Array.isArray(rawText.facets) ? rawText.facets.slice(0, 1000) : [];
+  const links: Record<string, unknown>[] = [];
+  for (const rawFacet of facets) {
+    const facet = record(rawFacet); const indices = facet?.indices;
+    if (!Array.isArray(indices) || indices.length !== 2 || !indices.every(Number.isSafeInteger)) continue;
+    const [start, end] = indices as number[];
+    if (start < 0 || end <= start || end > text.length || typeof facet?.original !== 'string' || text.slice(start, end) !== facet.original) continue;
+    if (typeof facet.replacement !== 'string') continue;
+    try {
+      const target = new URL(facet.replacement);
+      if (!['http:', 'https:'].includes(target.protocol) || target.username || target.password) continue;
+      links.push({ url: facet.original, expanded_url: target.href, indices: [start, end] });
+    } catch { /* malformed facet destination is ignored without changing text */ }
+  }
+  const author = record(tweet.author) ?? {};
+  const payload: Record<string, unknown> = {
+    id_str: id, text,
+    // Keep source text verbatim. Facets are metadata only; they never rewrite it.
+    display_text_range: completeRange ? range : [0, text.length],
+    entities: { urls: links },
+    created_at: typeof tweet.created_at === 'string' ? tweet.created_at : null,
+    user: { name: author.name, screen_name: author.screen_name },
+    photos: [], mediaDetails: [],
+  };
+  let relatedReference: { text: string; url: string } | undefined;
+  const quote = record(tweet.quote); const article = record(quote?.article);
+  if (typeof article?.title === 'string' && article.title.trim() && article.title.length <= 500 && typeof quote?.url === 'string') {
+    try {
+      const quoteUrl = new URL(quote.url);
+      if (['x.com', 'www.x.com', 'twitter.com', 'www.twitter.com'].includes(quoteUrl.hostname.toLowerCase()) && /\/status\/\d+\/?$/.test(quoteUrl.pathname)) relatedReference = { text: article.title, url: quoteUrl.href };
+    } catch { /* malformed onward reference is omitted */ }
+  }
+  if (relatedReference) payload.relatedReference = relatedReference;
+  return { payload, text, completeRange, ...(relatedReference ? { relatedReference } : {}) };
+}
+
 async function safeRequest(url: URL, limit: number, resolver: ResolveHost, transport: RequestBytes, signal?: AbortSignal) {
   if (!['http:', 'https:'].includes(url.protocol) || url.username || url.password) throw new FetchError('unsafe_url');
   if (signal?.aborted) throw new FetchError('request_aborted');
@@ -133,12 +204,44 @@ export async function fetchSource(url: string, options: { resolve?: ResolveHost;
         let payload: Record<string, unknown> | null = null;
         try { const parsed = JSON.parse(new TextDecoder().decode(rawBytes)); if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) payload = parsed as Record<string, unknown>; } catch { /* malformed public embed JSON falls through to ordinary page capture */ }
         if (payload && String(payload.id_str ?? payload.id ?? '') === id && typeof payload.text === 'string') {
-          const text = payload.text;
-          const range = Array.isArray(payload.display_text_range) && payload.display_text_range.length === 2 ? payload.display_text_range.map(Number) : [0, text.length];
+          let selectedPayload = payload;
+          let sourceBytes = rawBytes;
+          let sourceUrl = widgetUrl.href;
+          let longBodyUnavailable = false;
+          let fxRangeUncertain = false;
+          let relatedReference: { text: string; url: string } | undefined;
+          const fullNote = noteBody(payload);
+          let text = fullNote?.text ?? payload.text;
+          let selectedRange = fullNote?.range ?? payload.display_text_range;
+          if (fullNote) {
+            const fullRange = Array.isArray(fullNote.range) && fullNote.range.length === 2 && fullNote.range[0] === 0 && fullNote.range[1] === text.length;
+            selectedRange = [0, text.length]; fxRangeUncertain = !fullRange;
+            selectedPayload = { ...payload, text: fullNote.text, display_text_range: selectedRange, entities: { ...record(payload.entities), urls: fullNote.urls ?? [] } };
+          }
+          if (record(payload.note_tweet) && !fullNote) {
+            const pathParts = current.pathname.split('/').filter(Boolean);
+            const handle = pathParts[0] && /^[A-Za-z0-9_]{1,15}$/.test(pathParts[0]) && pathParts[0] !== 'i' ? pathParts[0] : null;
+            const fxUrl = new URL(`https://api.fxtwitter.com${handle ? `/${handle}` : ''}/status/${id}`);
+            try {
+              const fxResult = await safeRequest(fxUrl, HTML_LIMIT, resolver, transport, options.signal);
+              const fxType = fxResult.headers['content-type']?.split(';')[0]?.trim().toLowerCase() ?? '';
+              if (fxResult.status >= 200 && fxResult.status < 300 && fxType === 'application/json') {
+                const fx = fxNotePayload(fxResult.bytes, id, payload.text.length);
+                if (fx) {
+                  selectedPayload = fx.payload; sourceBytes = fxResult.bytes; sourceUrl = fxUrl.href;
+                  text = fx.text; selectedRange = [0, text.length]; fxRangeUncertain = !fx.completeRange; relatedReference = fx.relatedReference;
+                } else longBodyUnavailable = true;
+              } else longBodyUnavailable = true;
+            } catch (error) {
+              if (error instanceof FetchError && error.code === 'request_aborted') throw error;
+              longBodyUnavailable = true;
+            }
+          }
+          const range = Array.isArray(selectedRange) && selectedRange.length === 2 ? selectedRange.map(Number) : [0, text.length];
           const start = Number.isInteger(range[0]) ? Math.max(0, Math.min(text.length, range[0])) : 0;
           const end = Number.isInteger(range[1]) ? Math.max(start, Math.min(text.length, range[1])) : text.length;
           const visibleText = text.slice(start, end);
-          const entities = payload.entities && typeof payload.entities === 'object' ? payload.entities as Record<string, unknown> : {};
+          const entities = selectedPayload.entities && typeof selectedPayload.entities === 'object' ? selectedPayload.entities as Record<string, unknown> : {};
           const urls = Array.isArray(entities.urls) ? entities.urls : [];
           const links = urls.flatMap((entry) => {
             if (!entry || typeof entry !== 'object') return [];
@@ -154,7 +257,8 @@ export async function fetchSource(url: string, options: { resolve?: ResolveHost;
           const photos = Array.isArray(payload.photos) ? payload.photos : details.filter((item) => !!item && typeof item === 'object' && (item as Record<string, unknown>).type === 'photo');
           const media: SourceCapture['media'] = []; const blocks: ArticleDocument['blocks'] = [];
           if (visibleText) blocks.push({ id: 'post-text', type: 'paragraph', text: visibleText, ...(links.length ? { links } : {}) });
-          let incompleteReason: string | undefined; let wireBytes = 0;
+          if (relatedReference) blocks.push({ id: 'quoted-article-reference', type: 'paragraph', text: relatedReference.text, links: [{ exactText: relatedReference.text, url: relatedReference.url, start: 0, end: relatedReference.text.length }] });
+          let incompleteReason: string | undefined = longBodyUnavailable ? 'long_post_body_unavailable' : fxRangeUncertain ? 'long_post_range_uncertain' : undefined; let wireBytes = 0;
           for (const [index, rawPhoto] of photos.entries()) {
             if (!rawPhoto || typeof rawPhoto !== 'object') { incompleteReason ??= 'one_or_more_images_unavailable'; continue; }
             const photo = rawPhoto as Record<string, unknown>;
@@ -182,13 +286,13 @@ export async function fetchSource(url: string, options: { resolve?: ResolveHost;
             blocks.push({ id, type: 'image', objectKey: media.some((asset) => asset.id === id) ? id : '', alt: typeof matchingDetail?.ext_alt_text === 'string' ? matchingDetail.ext_alt_text : null, caption: null, sourceUrl: imageUrl?.href ?? null, ...dimensions });
           }
           if (!visibleText && !photos.length) incompleteReason ??= 'article_body_not_found';
-          const user = payload.user && typeof payload.user === 'object' ? payload.user as Record<string, unknown> : {};
-          const publishedAt = typeof payload.created_at === 'string' && Number.isFinite(Date.parse(payload.created_at)) ? new Date(payload.created_at).toISOString() : null;
+          const user = selectedPayload.user && typeof selectedPayload.user === 'object' ? selectedPayload.user as Record<string, unknown> : {};
+          const publishedAt = typeof selectedPayload.created_at === 'string' && Number.isFinite(Date.parse(selectedPayload.created_at)) ? new Date(selectedPayload.created_at).toISOString() : null;
           const handle = typeof user.screen_name === 'string' ? user.screen_name : null;
           const authorName = typeof user.name === 'string' ? user.name : null;
           const canonicalUrl = handle ? `https://x.com/${handle}/status/${id}` : `https://x.com/i/status/${id}`;
           const document: ArticleDocument = { blocks, captureKind: 'fetched_link', completeness: incompleteReason ? 'incomplete' : 'complete', ...(incompleteReason ? { warnings: [incompleteReason] } : {}), sourceMetadata: { title: null, author: authorName && handle ? `${authorName} @${handle}` : authorName ?? (handle ? `@${handle}` : null), siteName: 'X', publishedAt } };
-          return { submittedUrl, finalUrl: canonicalUrl, canonicalUrl, captureUrl: widgetUrl.href, status: 200, contentType: 'application/json', rawBytes, rawHtml, text: null, document, media, capturedAt: options.capturedAt ?? new Date().toISOString(), ...(incompleteReason ? { incompleteReason } : {}) };
+          return { submittedUrl, finalUrl: canonicalUrl, canonicalUrl, captureUrl: sourceUrl, status: 200, contentType: 'application/json', rawBytes: sourceBytes, rawHtml, text: null, document, media, capturedAt: options.capturedAt ?? new Date().toISOString(), ...(incompleteReason ? { incompleteReason } : {}) };
         }
       }
     } catch (error) {

@@ -135,17 +135,35 @@ export async function publishSource(env: Env, jobId: string, payload: Payload, n
   const rawKey = `captures/${captureId}/attempt-${lease.attempt}/${inputHash}/telegram-update.json`;
   const htmlKey = `captures/${captureId}/attempt-${lease.attempt}/${inputHash}/source-html.bin`;
   const documentKey = `${contentPrefix}/document.json`;
+  const archiveKey = `captures/${captureId}/attempt-${lease.attempt}/${inputHash}/source-archive.json`;
+  const plannedObjectKeys = [rawKey, htmlKey, documentKey, archiveKey, ...decodedMedia.map(({ metadata }) => `${contentPrefix}/images/${metadata.id}`)];
+  const plannedJson = JSON.stringify(plannedObjectKeys);
+  const registered = await env.DB.prepare(`UPDATE jobs SET pending_object_keys_json = ?, pending_object_uploading = 1
+    WHERE id = ? AND stage = 'capture' AND status = 'processing' AND lease_token = ? AND lease_expires_at > ?
+      AND NOT EXISTS (SELECT 1 FROM article_deletions d JOIN captures capture ON capture.id = jobs.capture_id WHERE d.article_id = ?
+        AND (d.state IN ('pending','failed') OR julianday(capture.captured_at) <= julianday(d.started_at)))`)
+    .bind(plannedJson, jobId, payload.leaseToken, leaseTime, articleId).run();
+  if ((registered.meta?.changes ?? 0) !== 1) return 'stale';
   const publishedDocument: ArticleDocument = { ...document, blocks: document.blocks.map((block) => block.type === 'image' && decodedMedia.some((item) => item.metadata.id === block.objectKey) ? { ...block, objectKey: `${contentPrefix}/images/${block.objectKey}` } : block) };
   const documentJson = JSON.stringify(publishedDocument);
   const finalDocumentHash = await hash(documentJson);
-  await Promise.all([
+  const writes = [
     env.ARTICLE_FILES.put(rawKey, payload.rawUpdateJson, { httpMetadata: { contentType: 'application/json', contentDisposition: 'attachment; filename="telegram-update.json"' } }),
     env.ARTICLE_FILES.put(htmlKey, rawBytes, { httpMetadata: { contentType: 'application/octet-stream', contentDisposition: 'attachment; filename="source-capture.bin"' } }),
     env.ARTICLE_FILES.put(documentKey, documentJson, { httpMetadata: { contentType: 'application/json', contentDisposition: 'attachment; filename="article-document.json"' } }),
     ...decodedMedia.map(async ({ metadata, bytes }) => {
       await env.ARTICLE_FILES!.put(`${contentPrefix}/images/${metadata.id}`, bytes, { httpMetadata: { contentType: metadata.contentType, cacheControl: 'private, max-age=31536000, immutable' }, customMetadata: { sourceUrl: metadata.sourceUrl ?? '', caption: metadata.caption ?? '' } });
     }),
-  ]);
+  ];
+  const writeResults = await Promise.allSettled(writes);
+  if (writeResults.some(result => result.status === 'rejected')) {
+    await env.DB.prepare('UPDATE jobs SET pending_object_uploading = 0 WHERE id = ? AND pending_object_keys_json = ?').bind(jobId, plannedJson).run();
+    if (env.ARTICLE_FILES.delete) {
+      try { await env.ARTICLE_FILES.delete(plannedObjectKeys); await env.DB.prepare("UPDATE jobs SET pending_object_keys_json = '[]' WHERE id = ? AND pending_object_keys_json = ?").bind(jobId, plannedJson).run(); }
+      catch { /* the deletion journal can retry these registered keys */ }
+    }
+    return 'unavailable';
+  }
   const rawSourceHash = await hashBytes(rawBytes);
   const metadataJson = JSON.stringify({ submittedUrl: lease.submittedUrl, finalUrl, contentType: sourceContentType, sourceContentType, rawSourceUrl, documentHash: finalDocumentHash, rawHtmlHash: rawSourceHash, rawSourceHash, attempt: lease.attempt, availability: 'ready' });
   // D1's per-row bound counts UTF-8 bytes across every stored field. Leave headroom for
@@ -153,7 +171,6 @@ export async function publishSource(env: Env, jobId: string, payload: Payload, n
   const rowBytes = [revisionId, articleId, captureId, title.title, sourceName, author ?? '', publishedAt ?? '', lease.submittedUrl ?? '', finalUrl ?? '', canonicalUrl ?? '', documentJson, documentKey, metadataJson, htmlKey, inputHash]
     .reduce((total, value) => total + new TextEncoder().encode(value).byteLength, 0);
   if (rowBytes > 1_900_000) {
-    const archiveKey = `captures/${captureId}/attempt-${lease.attempt}/${inputHash}/source-archive.json`;
     const archive = { schema: 'personal-reader-source-archive-v1', captureId, submittedUrl: lease.submittedUrl, finalUrl,
       canonicalUrl, capturedAt: lease.capturedAt, inputHash, rawTelegramKey: rawKey, rawTelegramSha256: await hash(payload.rawUpdateJson),
       rawSourceKey: htmlKey, rawSourceSha256: rawSourceHash, rawSourceContentType: sourceContentType, rawSourceUrl, documentKey, documentSha256: finalDocumentHash,
@@ -169,13 +186,23 @@ export async function publishSource(env: Env, jobId: string, payload: Payload, n
       WHERE id = ? AND status = 'processing' AND lease_token = ? AND lease_expires_at > ?`)
       .bind(inputHash, time, jobId, payload.leaseToken, time);
     if (!('batch' in env.DB) || typeof (env.DB as unknown as { batch?: unknown }).batch !== 'function') return 'unavailable';
-    await (env.DB as unknown as { batch(statements: unknown[]): Promise<{ meta?: { changes?: number } }[]> }).batch([capture, finish]);
+    const invalidateIfDeleting = env.DB.prepare(`UPDATE jobs SET status = 'failed', lease_token = NULL, error_code = 'article_deleting', updated_at = ?
+      WHERE id = ? AND status = 'processing' AND lease_token = ? AND EXISTS (
+        SELECT 1 FROM article_deletions d JOIN captures c ON c.id = jobs.capture_id WHERE d.article_id = ?
+          AND (d.state IN ('pending','failed') OR julianday(c.captured_at) <= julianday(d.started_at)))`)
+      .bind(time, jobId, payload.leaseToken, articleId);
+    await (env.DB as unknown as { batch(statements: unknown[]): Promise<{ meta?: { changes?: number } }[]> }).batch([invalidateIfDeleting, capture, finish]);
     // Workerd/Miniflare may include SQLite FTS trigger changes in the reported count.
     // Verify the committed archive state instead of assuming exactly one changed row.
     const archived = await env.DB.prepare(`SELECT j.id FROM jobs j JOIN captures c ON c.id = j.capture_id
       WHERE j.id = ? AND j.capture_id = ? AND j.stage = 'capture' AND j.status = 'failed'
         AND j.error_code = 'source_storage_limit' AND j.input_hash = ? AND c.source_archive_object_key = ?`)
       .bind(jobId, captureId, inputHash, archiveKey).first<{ id: string }>();
+    if (archived) await env.DB.prepare("UPDATE jobs SET pending_object_uploading = 0, pending_object_keys_json = '[]' WHERE id = ? AND pending_object_keys_json = ?").bind(jobId, plannedJson).run();
+    else {
+      await env.DB.prepare('UPDATE jobs SET pending_object_uploading = 0 WHERE id = ? AND pending_object_keys_json = ?').bind(jobId, plannedJson).run();
+      if (env.ARTICLE_FILES.delete) { try { await env.ARTICLE_FILES.delete(plannedObjectKeys); await env.DB.prepare("UPDATE jobs SET pending_object_keys_json = '[]' WHERE id = ? AND pending_object_keys_json = ?").bind(jobId, plannedJson).run(); } catch { /* retryable from the registered manifest */ } }
+    }
     return archived ? 'source_storage_limit' : 'stale';
   }
   const timestamp = (clock?.() ?? now).toISOString();
@@ -216,7 +243,12 @@ export async function publishSource(env: Env, jobId: string, payload: Payload, n
       (SELECT 1 FROM jobs j WHERE j.id = ? AND j.status = 'ready' AND j.article_id = ? AND j.revision_id = ? AND j.input_hash = ?)
       AND EXISTS (SELECT 1 FROM articles a WHERE a.id = ? AND a.current_version_id = ?)`)
     .bind(`cleanup-${revisionId}`, articleId, captureId, revisionId, inputHash, cleanupPolicySnapshot, incompleteness ? 1 : 0, jobId, articleId, revisionId, inputHash, articleId, revisionId);
-  const statements = [article, version, pointer, capture, finish, cleanup];
+  const invalidateIfDeleting = env.DB.prepare(`UPDATE jobs SET status = 'failed', lease_token = NULL, error_code = 'article_deleting', updated_at = ?
+    WHERE id = ? AND status = 'processing' AND lease_token = ? AND EXISTS (
+      SELECT 1 FROM article_deletions d JOIN captures c ON c.id = jobs.capture_id WHERE d.article_id = ?
+        AND (d.state IN ('pending','failed') OR julianday(c.captured_at) <= julianday(d.started_at)))`)
+    .bind(timestamp, jobId, payload.leaseToken, articleId);
+  const statements = [invalidateIfDeleting, article, version, pointer, capture, finish, cleanup];
   if (!('batch' in env.DB) || typeof (env.DB as unknown as { batch?: unknown }).batch !== 'function') return 'unavailable';
   await (env.DB as unknown as { batch(statements: unknown[]): Promise<{ meta?: { changes?: number } }[]> }).batch(statements);
   // D1-compatible runtimes can report total_changes, including trigger writes, for a
@@ -229,7 +261,16 @@ export async function publishSource(env: Env, jobId: string, payload: Payload, n
         AND v.article_id = j.article_id AND v.capture_id = j.capture_id AND v.input_hash = j.input_hash)
       AND EXISTS (SELECT 1 FROM captures c WHERE c.id = j.capture_id AND c.raw_object_key = ?)`)
     .bind(jobId, captureId, expectedStatus, articleId, revisionId, inputHash, rawKey).first<{ id: string }>();
-  return published ? 'ok' : 'stale';
+  if (published) {
+    await env.DB.prepare("UPDATE jobs SET pending_object_uploading = 0, pending_object_keys_json = '[]' WHERE id = ? AND pending_object_keys_json = ?").bind(jobId, plannedJson).run();
+    return 'ok';
+  }
+  await env.DB.prepare('UPDATE jobs SET pending_object_uploading = 0 WHERE id = ? AND pending_object_keys_json = ?').bind(jobId, plannedJson).run();
+  if (env.ARTICLE_FILES.delete) {
+    try { await env.ARTICLE_FILES.delete(plannedObjectKeys); await env.DB.prepare("UPDATE jobs SET pending_object_keys_json = '[]' WHERE id = ? AND pending_object_keys_json = ?").bind(jobId, plannedJson).run(); }
+    catch { /* deletion retry uses the registered object manifest */ }
+  }
+  return 'stale';
 }
 
 export async function readCaptureArchive(env: Env, captureId: string, kind: 'manifest'|'telegram'|'raw'|'document'|`image/${string}`='manifest'): Promise<Response> {

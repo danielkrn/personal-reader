@@ -22,10 +22,12 @@ const detail: ArticleDetail = {
 
 let root: Root | undefined;
 let host: HTMLDivElement;
+const originalClipboardDescriptor = Object.getOwnPropertyDescriptor(navigator, 'clipboard');
 (globalThis as any).IS_REACT_ACT_ENVIRONMENT = true;
 function response(body: unknown, status = 200) { return Promise.resolve(new Response(JSON.stringify(body), { status, headers: { 'content-type': 'application/json' } })); }
-async function mount(width: number) {
+async function mount(width: number, pathname = '/', options: { deletionPending?: boolean } = {}) {
   Object.defineProperty(window, 'innerWidth', { configurable: true, value: width });
+  window.history.replaceState(null, '', pathname);
   window.scrollTo = vi.fn();
   // JSDOM's real RAF uses a timer, so host load can delay the start of Reader's
   // 200ms restoration guard beyond fixed 220ms test waits. Flush one frame in a
@@ -53,7 +55,9 @@ async function mount(width: number) {
     if (url === '/api/captures/status') return response(captures);
     if (url === '/api/categories' && method === 'POST') return response({ id: 'cat-new', name: body.name }, 201);
     if (url === '/api/categories') return response(categories);
-    if (url === '/api/articles/a1' && method === 'GET') return response(detail);
+    if (url === '/api/articles/a1' && method === 'GET') return response({ ...detail, generatedTitle: true, deletionPending: options.deletionPending ?? false });
+    if (url === '/api/articles/a2' && method === 'GET') return response({ ...detail, ...summaries[1], currentVersionId: 'v2', originalUrl: 'https://fieldnotes.example/archive', document: { blocks: [{ id: 'p1', type: 'paragraph', text: 'Archived article body.' }], completeness: 'complete' } });
+    if (url.startsWith('/api/articles/') && method === 'DELETE') return response({ ok: true });
     if (url.endsWith('/move') && method === 'POST') return response({ ok: true });
     if (url.startsWith('/api/articles/') && method === 'PATCH') { Object.assign(preferences, body); return response({ ...detail, ...preferences }); }
     return response({ error: 'missing mock' }, 404);
@@ -64,7 +68,7 @@ async function mount(width: number) {
 async function click(selector: string) { const target = host.querySelector<HTMLElement>(selector); if (!target) throw new Error(`Missing ${selector}`); await act(async () => target.click()); }
 async function type(selector: string, value: string) { const target = host.querySelector<HTMLInputElement>(selector); if (!target) throw new Error(`Missing ${selector}`); await act(async () => { const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!; setter.call(target, value); target.dispatchEvent(new Event('input', { bubbles: true })); target.dispatchEvent(new Event('change', { bubbles: true })); }); }
 async function selectValue(selector:string,value:string){const target=host.querySelector<HTMLSelectElement>(selector);if(!target)throw new Error(`Missing ${selector}`);await act(async()=>{Object.getOwnPropertyDescriptor(HTMLSelectElement.prototype,'value')!.set!.call(target,value);target.dispatchEvent(new Event('input',{bubbles:true}));target.dispatchEvent(new Event('change',{bubbles:true}))})}
-afterEach(async () => { if (root) await act(async () => root!.unmount()); root = undefined; host?.remove(); vi.unstubAllGlobals(); vi.restoreAllMocks(); });
+afterEach(async () => { if (root) await act(async () => root!.unmount()); root = undefined; host?.remove(); if(originalClipboardDescriptor)Object.defineProperty(navigator,'clipboard',originalClipboardDescriptor);else delete (navigator as {clipboard?:Clipboard}).clipboard; vi.unstubAllGlobals(); vi.restoreAllMocks(); });
 
 describe('approved reader UI interactions', () => {
   for (const width of [320, 390, 1280]) it(`keeps library controls and article footer usable at ${width}px`, async () => {
@@ -567,5 +571,176 @@ describe('approved reader UI interactions', () => {
     expect(host.querySelector('.reading-column')).toBeNull();
     await act(async()=>{resolvePatch(new Response(JSON.stringify({...detail,bookmarked:true}),{status:200,headers:{'content-type':'application/json'}}));await new Promise(r=>setTimeout(r,10))});
     expect(host.querySelector('.reading-column')).toBeNull();expect(host.querySelector('input[aria-label="Search articles"]')).not.toBeNull();
+  });
+
+  it('uses stable article URLs and supports browser Back and Forward while copying the same-origin link',async()=>{
+    await mount(390);
+    const writeText=vi.fn().mockResolvedValue(undefined);
+    Object.defineProperty(navigator,'clipboard',{configurable:true,value:{writeText}});
+    await click('.article-open');await act(async()=>{await new Promise(r=>setTimeout(r,10))});
+    expect(window.location.pathname).toBe('/articles/a1');
+    expect(host.querySelector('h1')?.textContent).toBe('A useful article');
+    expect(host.textContent).not.toContain('Generated title');
+    await click('button[aria-label="More article actions"]');
+    const copy=[...host.querySelectorAll<HTMLButtonElement>('.reader-menu .menu-option')].find(button=>button.textContent?.includes('Copy article link'))!;
+    await act(async()=>{copy.click();await new Promise(r=>setTimeout(r,0))});
+    expect(writeText).toHaveBeenCalledWith(`${window.location.origin}/articles/a1`);
+    expect(host.querySelector('[role="status"]')?.textContent).toContain('Article link copied');
+    await act(async()=>{window.history.back();await new Promise(r=>setTimeout(r,20))});
+    expect(window.location.pathname).toBe('/');expect(host.querySelector('input[aria-label="Search articles"]')).not.toBeNull();
+    await act(async()=>{window.history.forward();await new Promise(r=>setTimeout(r,20))});
+    expect(window.location.pathname).toBe('/articles/a1');expect(host.querySelector('.reading-column')).not.toBeNull();
+    writeText.mockRejectedValueOnce(new Error('clipboard unavailable'));
+    await click('button[aria-label="More article actions"]');
+    const copyAgain=[...host.querySelectorAll<HTMLButtonElement>('.reader-menu .menu-option')].find(button=>button.textContent?.includes('Copy article link'))!;
+    await act(async()=>{copyAgain.click();await new Promise(r=>setTimeout(r,0))});
+    expect(host.querySelector('[role="status"]')?.textContent).toContain('Could not copy the article link');
+  });
+
+  it('opens a direct archived article permalink and shows a not-found state for missing IDs',async()=>{
+    await mount(390,'/articles/a2');await act(async()=>{await new Promise(r=>setTimeout(r,10))});
+    expect(host.querySelector('.reading-column h1')?.textContent).toBe('An archived piece');
+    expect(host.textContent).toContain('Archived');
+    expect((globalThis.fetch as any).mock.calls.some(([url]:[string])=>url==='/api/articles/a2')).toBe(true);
+    if(root)await act(async()=>root!.unmount());root=undefined;host?.remove();
+    await mount(390,'/articles/missing');await act(async()=>{await new Promise(r=>setTimeout(r,10))});
+    expect(host.querySelector('h1')?.textContent).toBe('Article not found.');
+    expect(host.querySelector('.reader-toolbar')).toBeNull();
+  });
+
+  it('shows an invalid-link state for malformed article paths',async()=>{
+    await mount(390,'/articles/%ZZ');await act(async()=>{await new Promise(r=>setTimeout(r,0))});
+    expect(host.querySelector('h1')?.textContent).toBe('This article link is invalid.');
+    expect((globalThis.fetch as any).mock.calls.some(([url]:[string])=>String(url).startsWith('/api/articles/%'))).toBe(false);
+  });
+
+  it('does not let a stale direct-link response replace the newer browser route',async()=>{
+    await mount(390);
+    let resolveFirst!:(response:Response)=>void;
+    const nativeFetch=globalThis.fetch;
+    vi.stubGlobal('fetch',vi.fn((input:RequestInfo|URL,init?:RequestInit)=>String(input)==='/api/articles/a1'&&(init?.method??'GET')==='GET'?new Promise<Response>(resolve=>{resolveFirst=resolve}):(nativeFetch as typeof fetch)(input,init)));
+    window.history.pushState({personalReader:true,articleFromList:true,articleId:'a1'},'','/articles/a1');
+    await act(async()=>{window.dispatchEvent(new PopStateEvent('popstate'));await new Promise(r=>setTimeout(r,0))});
+    expect(host.querySelector('[role="status"]')?.textContent).toContain('Opening article');
+    window.history.pushState({personalReader:true,articleFromList:true,articleId:'a2'},'','/articles/a2');
+    await act(async()=>{window.dispatchEvent(new PopStateEvent('popstate'));await new Promise(r=>setTimeout(r,10))});
+    expect(host.querySelector('.reading-column h1')?.textContent).toBe('An archived piece');
+    await act(async()=>{resolveFirst(await response({...detail,generatedTitle:true}));await new Promise(r=>setTimeout(r,0))});
+    expect(window.location.pathname).toBe('/articles/a2');expect(host.querySelector('.reading-column h1')?.textContent).toBe('An archived piece');
+  });
+
+  it('shows a private-access error state when a direct article request is denied',async()=>{
+    await mount(390);
+    const nativeFetch=globalThis.fetch;
+    vi.stubGlobal('fetch',vi.fn((input:RequestInfo|URL,init?:RequestInit)=>String(input)==='/api/articles/a1'&&(init?.method??'GET')==='GET'?response({error:'denied'},403):(nativeFetch as typeof fetch)(input,init)));
+    window.history.pushState({},'','/articles/a1');
+    await act(async()=>{window.dispatchEvent(new PopStateEvent('popstate'));await new Promise(r=>setTimeout(r,0))});
+    expect(host.querySelector('h1')?.textContent).toBe('Article unavailable.');
+    expect(host.textContent).toContain('Sign in through your private access gate');
+  });
+
+  it('confirms permanent deletion, replaces the permalink after success, and retains context on cleanup failure',async()=>{
+    await mount(390);await click('.article-open');await act(async()=>{await new Promise(r=>setTimeout(r,10))});
+    await click('button[aria-label="More article actions"]');
+    const remove=[...host.querySelectorAll<HTMLButtonElement>('.reader-menu .menu-option')].find(button=>button.textContent?.includes('Delete permanently'))!;
+    await act(async()=>remove.click());
+    expect(host.querySelector('[role="dialog"]')?.textContent).toContain('A useful article');
+    expect(host.querySelector('[role="dialog"]')?.textContent).toContain('stored content');
+    await click('.delete-confirmation-actions button:first-child');
+    expect(window.location.pathname).toBe('/articles/a1');
+    expect(host.querySelector('.reading-column h1')?.textContent).toBe('A useful article');
+    expect((globalThis.fetch as any).mock.calls.some(([url,init]:[string,RequestInit])=>url==='/api/articles/a1'&&init?.method==='DELETE')).toBe(false);
+    const confirmAgain=[...host.querySelectorAll<HTMLButtonElement>('.reader-menu .menu-option')].find(button=>button.textContent?.includes('Delete permanently'))!;
+    await act(async()=>confirmAgain.click());
+    await click('.delete-confirmation-actions button:last-child');
+    expect(window.location.pathname).toBe('/');expect(host.querySelector('.reader-toolbar')).toBeNull();
+    expect((globalThis.fetch as any).mock.calls.some(([url,init]:[string,RequestInit])=>url==='/api/articles/a1'&&init?.method==='DELETE')).toBe(true);
+
+    if(root)await act(async()=>root!.unmount());root=undefined;host?.remove();
+    await mount(390,'/articles/a1');
+    const nativeFetch=globalThis.fetch;
+    vi.stubGlobal('fetch',vi.fn((input:RequestInfo|URL,init?:RequestInit)=>String(input)==='/api/articles/a1'&&init?.method==='DELETE'?response({error:'cleanup pending',code:'deletion_pending'},503):(nativeFetch as typeof fetch)(input,init)));
+    await act(async()=>{await new Promise(r=>setTimeout(r,10))});await click('button[aria-label="More article actions"]');
+    const retryRemove=[...host.querySelectorAll<HTMLButtonElement>('.reader-menu .menu-option')].find(button=>button.textContent?.includes('Delete permanently'))!;
+    await act(async()=>retryRemove.click());await click('.delete-confirmation-actions button:last-child');await act(async()=>{await new Promise(r=>setTimeout(r,0))});
+    expect(host.querySelector('.reading-column h1')?.textContent).toBe('A useful article');
+    expect(host.querySelector('[role="alert"]')?.textContent).toContain('Retry cleanup');
+    expect(host.querySelector('[role="dialog"]')?.textContent).toContain('Retry cleanup');
+    expect(host.querySelector('.delete-confirmation-actions button')?.textContent).not.toContain('Cancel');
+  });
+
+  it('restores a pending deletion banner and retry action from the article permalink after reload',async()=>{
+    await mount(390,'/articles/a1',{deletionPending:true});await act(async()=>{await new Promise(r=>setTimeout(r,10))});
+    expect(host.querySelector('[role="status"]')?.textContent).toContain('Deletion cleanup is pending');
+    await click('button[aria-label="More article actions"]');
+    const retry=[...host.querySelectorAll<HTMLButtonElement>('.reader-menu .menu-option')].find(button=>button.textContent?.includes('Retry deletion cleanup'))!;
+    expect(retry).toBeTruthy();
+    await act(async()=>{retry.click();await new Promise(r=>setTimeout(r,10))});
+    expect(window.location.pathname).toBe('/');
+    expect(host.querySelector('.reading-column')).toBeNull();
+  });
+
+  it('keeps the article open unless the delete endpoint returns a valid success acknowledgement',async()=>{
+    await mount(390);
+    const nativeFetch=globalThis.fetch;
+    vi.stubGlobal('fetch',vi.fn((input:RequestInfo|URL,init?:RequestInit)=>String(input)==='/api/articles/a1'&&init?.method==='DELETE'?response({ok:false}):(nativeFetch as typeof fetch)(input,init)));
+    await click('.article-open');await act(async()=>{await new Promise(r=>setTimeout(r,10))});
+    await click('button[aria-label="More article actions"]');
+    const remove=[...host.querySelectorAll<HTMLButtonElement>('.reader-menu .menu-option')].find(button=>button.textContent?.includes('Delete permanently'))!;
+    await act(async()=>remove.click());await click('.delete-confirmation-actions button:last-child');await act(async()=>{await new Promise(r=>setTimeout(r,0))});
+    expect(window.location.pathname).toBe('/articles/a1');
+    expect(host.querySelector('.reading-column h1')?.textContent).toBe('A useful article');
+    expect(host.querySelector('[role="alert"]')?.textContent).toContain('Deletion could not be confirmed');
+  });
+
+  it('does not apply a stale deletion failure to a newly opened instance of the same article',async()=>{
+    await mount(390);
+    const nativeFetch=globalThis.fetch;let resolveDelete!:(response:Response)=>void;
+    vi.stubGlobal('fetch',vi.fn((input:RequestInfo|URL,init?:RequestInit)=>String(input)==='/api/articles/a1'&&init?.method==='DELETE'?new Promise<Response>(resolve=>{resolveDelete=resolve}):(nativeFetch as typeof fetch)(input,init)));
+    await click('.article-open');await act(async()=>{await new Promise(r=>setTimeout(r,10))});
+    await click('button[aria-label="More article actions"]');
+    const remove=[...host.querySelectorAll<HTMLButtonElement>('.reader-menu .menu-option')].find(button=>button.textContent?.includes('Delete permanently'))!;
+    await act(async()=>remove.click());await click('.delete-confirmation-actions button:last-child');
+    expect(resolveDelete).toBeTypeOf('function');
+    await act(async()=>{window.history.back();await new Promise(r=>setTimeout(r,20))});
+    expect(window.location.pathname).toBe('/');
+    await click('.article-open');await act(async()=>{await new Promise(r=>setTimeout(r,10))});
+    expect(window.location.pathname).toBe('/articles/a1');
+    await act(async()=>{resolveDelete(await response({error:'cleanup pending',code:'deletion_pending'},503));await new Promise(r=>setTimeout(r,0))});
+    expect(host.querySelector('.reading-column h1')?.textContent).toBe('A useful article');
+    expect(host.textContent).not.toContain('Deletion cleanup is pending');
+    expect(host.querySelector('[role="alert"]')).toBeNull();
+  });
+
+  it('does not clear fresh position or list state when a stale deletion succeeds',async()=>{
+    await mount(390);
+    const nativeFetch=globalThis.fetch;let resolveDelete!:(response:Response)=>void;let resolvePatch!:(response:Response)=>void;let resolveList!:(response:Response)=>void;let holdList=false;
+    vi.stubGlobal('fetch',vi.fn((input:RequestInfo|URL,init?:RequestInit)=>{
+      const url=String(input);const method=init?.method??'GET';
+      if(url==='/api/articles/a1'&&method==='DELETE')return new Promise<Response>(resolve=>{resolveDelete=resolve});
+      if(url==='/api/articles/a1'&&method==='PATCH')return new Promise<Response>(resolve=>{resolvePatch=resolve});
+      if(holdList&&(url==='/api/articles'||url.startsWith('/api/articles?')))return new Promise<Response>(resolve=>{resolveList=resolve});
+      return (nativeFetch as typeof fetch)(input,init);
+    }));
+    await click('.article-open');await act(async()=>{await new Promise(r=>setTimeout(r,220))});
+    await click('button[aria-label="More article actions"]');
+    const remove=[...host.querySelectorAll<HTMLButtonElement>('.reader-menu .menu-option')].find(button=>button.textContent?.includes('Delete permanently'))!;
+    await act(async()=>remove.click());await click('.delete-confirmation-actions button:last-child');
+    expect(resolveDelete).toBeTypeOf('function');
+    await act(async()=>{window.history.back();await new Promise(r=>setTimeout(r,20))});
+    await click('.article-open');await act(async()=>{await new Promise(r=>setTimeout(r,220))});
+    const block=host.querySelector<HTMLElement>('[data-block-id="p1"]')!;block.getBoundingClientRect=()=>({top:35,bottom:135,left:0,right:100,width:100,height:100,x:0,y:35,toJSON(){}} as DOMRect);
+    Object.defineProperty(window,'scrollY',{configurable:true,value:250});
+    await act(async()=>window.dispatchEvent(new Event('scroll')));await act(async()=>{await new Promise(r=>setTimeout(r,950))});
+    expect(resolvePatch).toBeTypeOf('function');
+    holdList=true;
+    await act(async()=>{resolveDelete(await response({ok:true}));await new Promise(r=>setTimeout(r,0))});
+    expect(resolveList).toBeTypeOf('function');
+    await act(async()=>{resolvePatch(new Response(JSON.stringify({error:'position unavailable'}),{status:500,headers:{'content-type':'application/json'}}));await new Promise(r=>setTimeout(r,0))});
+    expect(host.querySelector('[role="alert"]')?.textContent).toContain('Reading position could not be saved');
+    await act(async()=>{window.history.back();await new Promise(r=>setTimeout(r,20))});
+    expect(window.location.pathname).toBe('/');
+    expect(host.querySelector('.article-open')?.textContent).toContain('A useful article');
+    await act(async()=>{resolveList(await response(summaries));await new Promise(r=>setTimeout(r,0))});
   });
 });
