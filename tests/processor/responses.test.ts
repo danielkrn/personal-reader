@@ -99,8 +99,23 @@ describe('stateless Responses cleanup adapter', () => {
     expect(result.result.readerTitle).toBe('12 free open-source skills for Atlas 3.2');
   });
 
+  it('uses the v5 title and repository overview schema with the current frozen hash', async () => {
+    const v5: ArticleModelInput = { ...input, policyVersion: 'reader-policy-v5', promptVersion: 'cleanup-v5', policy: { ...input.policy, promptHash: CLEANUP_PROMPT_HASH }, metadata: { title: 'The 10 popular systems on palette.example ranked by install frequency', sourceUrl: 'https://palette.example/article' } };
+    const fetcher = vi.fn(async (_url: string | URL | Request, init?: RequestInit) => {
+      const body = JSON.parse(String(init?.body));
+      expect(body.text.format.schema.required).toContain('readerTitle');
+      expect(body.text.format.schema.required).toContain('repositoryOverview');
+      expect(body.text.format.schema.properties.readerTitle).toMatchObject({ type: ['string', 'null'], maxLength: 120 });
+      expect(body.instructions).toContain('use null when the candidate meets every criterion or the evidence is insufficient');
+      return Response.json({ status: 'completed', output: [{ type: 'message', content: [{ type: 'output_text', text: JSON.stringify({ decisions: [], assessments: [], categorySuggestions: [], topicSuggestions: [], readerTitle: '10 popular systems on palette.example', repositoryOverview: null }) }] }] });
+    });
+    const result = await runResponsesCleanup(v5, { ...lease, inputHash: v5.inputHash }, { apiKey: 'operator-key', model: 'owner-selected-model', fetcher: fetcher as unknown as typeof fetch });
+    expect(result.result.readerTitle).toBe('10 popular systems on palette.example');
+    expect(result.result.repositoryOverview).toBeNull();
+  });
+
   it('sends one complete bounded repository packet with overview schema in a single request', async () => {
-    const repositoryInput: ArticleModelInput = { ...input, policyVersion: 'reader-policy-v4', promptVersion: 'cleanup-v4', policy: { ...input.policy, promptHash: CLEANUP_PROMPT_HASH },
+    const repositoryInput: ArticleModelInput = { ...input, policyVersion: 'reader-policy-v4', promptVersion: 'cleanup-v4', policy: { ...input.policy, promptHash: 'ca2b334044a69b67500ea63ce85b7173c38df9bdeec2b12ff7a7748543afd82f' },
       metadata: { sourceUrl: 'https://github.com/acme/widget' }, document: { captureKind: 'fetched_link', blocks: [
         { id: 'readme', type: 'paragraph', text: `Widget converts research notes into diagrams. ${'evidence '.repeat(2_500)}` },
         { id: 'shot', type: 'image', objectKey: 'image-placeholder', alt: 'Example diagram', caption: 'Example output' },

@@ -118,7 +118,7 @@ describe('GitHub repository capture and overview projection', () => {
 
     const cleanupLease = await client.claim(signal, ['cleanup']);
     expect(cleanupLease?.stage).toBe('cleanup');
-    expect(cleanupLease?.policySnapshot?.promptVersion).toBe('cleanup-v4');
+    expect(cleanupLease?.policySnapshot?.promptVersion).toBe('cleanup-v5');
     const leased = await client.readArticle!(cleanupLease!, signal);
     const input = buildArticleInput(cleanupLease!, JSON.parse(leased.documentJson) as ArticleDocument, cleanupLease!.policySnapshot!, {
       title: leased.title, generatedTitle: leased.generatedTitle, sourceName: leased.sourceName,
@@ -136,9 +136,9 @@ describe('GitHub repository capture and overview projection', () => {
       .bind(cleanupLease!.articleId).first<{ id: string }>();
     expect(activeCurrentVersion?.id).toBe(cleanupLease!.revisionId);
     const overview = { text: 'Visualize turns local CSV files into clear charts and helps researchers compare measurements while keeping private data local.', sourceBlockIds: repository.evidenceBlockIds.slice(0, 2), imageBlockIds: repository.imageBlockIds };
-    const completion = { revisionId: cleanupLease!.revisionId!, inputHash: cleanupLease!.inputHash!, runId: 'repository-overview-v4-e2e',
+    const completion = { revisionId: cleanupLease!.revisionId!, inputHash: cleanupLease!.inputHash!, runId: 'repository-overview-v5-e2e',
       result: { readerTitle: null, repositoryOverview: overview, decisions: [], categorySuggestions: [], topicSuggestions: [], retainedReasons: [] }, assessments: [],
-      provenance: { promptVersion: 'cleanup-v4', model: 'synthetic-e2e' } };
+      provenance: { promptVersion: 'cleanup-v5', model: 'synthetic-e2e' } };
     let completionAccepted = false;
     let completionError = '';
     try { completionAccepted = await client.complete(cleanupLease!, completion, signal); }

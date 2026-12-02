@@ -84,6 +84,11 @@ describe('durable jobs', () => {
         '{"version":"reader-policy-v2","promptVersion":"cleanup-v2","promptHash":"hash-v2","categories":[],"preferences":[]}', '2026-11-02T00:00:00Z')`).run();
     const modern = await claimJob(env, new Date('2026-11-03T00:00:00Z'), 'modern-cleanup-lease-123456', ['cleanup'], ['cleanup-v2']);
     expect(modern?.id).toBe('cleanup-v2-job');
+    await env.DB.prepare(`INSERT INTO jobs (id, article_id, revision_id, stage, status, input_hash, policy_snapshot_json, created_at)
+      VALUES ('cleanup-v5-job', 'article-a', 'version-a', 'cleanup', 'queued', 'hash-a',
+        '{"version":"reader-policy-v5","promptVersion":"cleanup-v5","promptHash":"hash-v5","categories":[],"preferences":[]}', '2026-11-04T00:00:00Z')`).run();
+    const v5 = await claimJob(env, new Date('2026-11-05T00:00:00Z'), 'modern-v5-cleanup-lease-123456', ['cleanup'], ['cleanup-v5']);
+    expect(v5?.id).toBe('cleanup-v5-job');
 
     const oldEnv = { ...env, DB: baseEnv().DB };
     try {

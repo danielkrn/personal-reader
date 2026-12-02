@@ -14,7 +14,7 @@ export function buildArticleInput(lease: JobLease, document: ArticleDocument, po
     categories: [...policy.categories].slice(0, 100), ...(policy.preferences ? { preferences: [...policy.preferences].slice(0, 100) } : {}) };
   let packetDocument = document;
   let packetMetadata = metadata ? cloneJson(metadata) : undefined;
-  if (policy.promptVersion === 'cleanup-v4' && document.repository && isRepositoryDocument(document, metadata?.sourceUrl, metadata?.canonicalUrl)) {
+  if ((policy.promptVersion === 'cleanup-v4' || policy.promptVersion === 'cleanup-v5') && document.repository && isRepositoryDocument(document, metadata?.sourceUrl, metadata?.canonicalUrl)) {
     const repository = document.repository;
     const selectedIds = new Set([...repository.evidenceBlockIds, ...repository.imageBlockIds]);
     const blocks = document.blocks.filter((block) => selectedIds.has(block.id)).map((block) => {

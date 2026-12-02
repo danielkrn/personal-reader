@@ -75,7 +75,7 @@ if (args.includes('exec')) {
     return marker ? [{ blockId: block.id, hide: true, reason: 'Synthetic promotion fixture', confidence: 0.97, quote: marker }] : [];
   });
   const outputPath = args[args.indexOf('--output-last-message') + 1];
-  writeFileSync(outputPath, JSON.stringify({ decisions, assessments: [], categorySuggestions: [], topicSuggestions: [], readerTitle: 'Reader title for ' + packet.articleId, ...(packet.promptVersion === 'cleanup-v4' ? { repositoryOverview: null } : {}) }));
+  writeFileSync(outputPath, JSON.stringify({ decisions, assessments: [], categorySuggestions: [], topicSuggestions: [], readerTitle: 'Reader title for ' + packet.articleId, ...(['cleanup-v4', 'cleanup-v5'].includes(packet.promptVersion) ? { repositoryOverview: null } : {}) }));
   process.stdout.write(JSON.stringify({ type: 'turn.completed', usage: { input_tokens: 100, output_tokens: 10, cached_input_tokens: 0 } }) + '\\n');
   process.exit(0);
 }

@@ -60,7 +60,7 @@ function preserveSourceTitleAttribution(input: ArticleModelInput, title: string 
 export function validateAnalysis(input: ArticleModelInput, output: unknown, lease?: JobLease): ValidatedAnalysis {
   if (lease && (lease.stage !== 'cleanup' || lease.articleId !== input.articleId || lease.revisionId !== input.revisionId || lease.inputHash !== input.inputHash)) throw new Error('analysis_envelope_mismatch');
   const legacyPrompt = input.promptVersion === 'cleanup-v1';
-  const repositoryPrompt = input.promptVersion === 'cleanup-v4';
+  const repositoryPrompt = input.promptVersion === 'cleanup-v4' || input.promptVersion === 'cleanup-v5';
   const requiredFields = ['decisions', 'assessments', 'categorySuggestions', 'topicSuggestions', ...(legacyPrompt ? [] : ['readerTitle']), ...(repositoryPrompt ? ['repositoryOverview'] : [])];
   if (!object(output) || Object.keys(output).length !== requiredFields.length || requiredFields.some((key) => !Object.hasOwn(output, key)) ||
     Object.keys(output).some((key) => !requiredFields.includes(key)) || !Array.isArray(output.decisions) || !Array.isArray(output.assessments) ||

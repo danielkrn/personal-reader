@@ -162,11 +162,13 @@ describe('article API', () => {
       await env.DB.prepare(`INSERT INTO analysis_runs (id, revision_id, stage, status, input_hash, provenance_json, result_json, assessments_json, created_at)
         VALUES ('repo-v4', 'revision-repo', 'cleanup', 'accepted', 'repo-hash', '{"promptVersion":"cleanup-v4"}', ?, '[]', '2026-11-30T01:00:00Z')`).bind(JSON.stringify({ readerTitle: null, repositoryOverview: overview, decisions: [], categorySuggestions: [], topicSuggestions: [] })).run();
       await env.DB.prepare(`INSERT INTO analysis_runs (id, revision_id, stage, status, input_hash, provenance_json, result_json, assessments_json, created_at)
+        VALUES ('repo-v5', 'revision-repo', 'cleanup', 'accepted', 'repo-hash', '{"promptVersion":"cleanup-v5"}', ?, '[]', '2026-11-30T01:30:00Z')`).bind(JSON.stringify({ readerTitle: null, repositoryOverview: overview, decisions: [], categorySuggestions: [], topicSuggestions: [] })).run();
+      await env.DB.prepare(`INSERT INTO analysis_runs (id, revision_id, stage, status, input_hash, provenance_json, result_json, assessments_json, created_at)
         VALUES ('repo-v1-later', 'revision-repo', 'cleanup', 'accepted', 'repo-hash', '{"promptVersion":"cleanup-v1"}', '{"decisions":[]}', '[]', '2026-11-30T02:00:00Z')`).run();
       expect((await getArticle(env.DB, 'article-repo'))?.cleanup).toMatchObject({ runId: 'repo-v1-later', repositoryOverview: overview });
       expect((await listArticles(env.DB, false, 'command-line')).map((item) => item.id)).toEqual(['article-repo']);
       await env.DB.prepare(`INSERT INTO analysis_runs (id, revision_id, stage, status, input_hash, provenance_json, result_json, assessments_json, created_at)
-        VALUES ('repo-v4-reset', 'revision-repo', 'cleanup', 'accepted', 'repo-hash', '{"promptVersion":"cleanup-v4"}', ?, '[]', '2026-11-30T03:00:00Z')`).bind(JSON.stringify({ readerTitle: null, repositoryOverview: null, decisions: [], categorySuggestions: [], topicSuggestions: [] })).run();
+        VALUES ('repo-v5-reset', 'revision-repo', 'cleanup', 'accepted', 'repo-hash', '{"promptVersion":"cleanup-v5"}', ?, '[]', '2026-11-30T03:00:00Z')`).bind(JSON.stringify({ readerTitle: null, repositoryOverview: null, decisions: [], categorySuggestions: [], topicSuggestions: [] })).run();
       expect((await getArticle(env.DB, 'article-repo'))?.cleanup?.repositoryOverview).toBeNull();
       expect(await listArticles(env.DB, false, 'command-line')).toEqual([]);
       await env.DB.prepare(`INSERT INTO analysis_runs (id, revision_id, stage, status, input_hash, provenance_json, result_json, assessments_json, created_at)
@@ -187,7 +189,7 @@ describe('article API', () => {
           VALUES (?, ?, ?, 1, ?, 'GitHub', ?, ?, ?, ?, '{}', ?)`).bind(revisionId, articleId, captureId, `Repository ${index}`, `https://github.com/acme/repo-${index}`, `https://github.com/acme/repo-${index}`, JSON.stringify(repoDocument), `doc/${index}`, `hash-${index}`).run();
         await env.DB.prepare('UPDATE articles SET current_version_id = ? WHERE id = ?').bind(revisionId, articleId).run();
         await env.DB.prepare(`INSERT INTO analysis_runs (id, revision_id, stage, status, input_hash, provenance_json, result_json, assessments_json, created_at)
-          VALUES (?, ?, 'cleanup', 'accepted', ?, '{"promptVersion":"cleanup-v4"}', ?, '[]', '2026-11-30T01:00:00Z')`).bind(`run-${index}`, revisionId, `hash-${index}`, JSON.stringify({ repositoryOverview: { text: 'Generatedoverview product phrase.', sourceBlockIds: ['readme'], imageBlockIds: [] } })).run();
+          VALUES (?, ?, 'cleanup', 'accepted', ?, '{"promptVersion":"cleanup-v5"}', ?, '[]', '2026-11-30T01:00:00Z')`).bind(`run-${index}`, revisionId, `hash-${index}`, JSON.stringify({ repositoryOverview: { text: 'Generatedoverview product phrase.', sourceBlockIds: ['readme'], imageBlockIds: [] } })).run();
         const ordinaryId = `ordinary-${index}`, ordinaryCapture = `ordinary-capture-${index}`, ordinaryRevision = `ordinary-revision-${index}`;
         await env.DB.prepare('INSERT INTO captures (id, captured_at) VALUES (?, ?)').bind(ordinaryCapture, '2026-11-30T00:00:00Z').run();
         await env.DB.prepare('INSERT INTO articles (id, captured_at) VALUES (?, ?)').bind(ordinaryId, '2026-11-30T00:00:00Z').run();

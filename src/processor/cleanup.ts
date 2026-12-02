@@ -26,7 +26,7 @@ export function createCleanupHandler(client: ProcessorClient, diagnostics?: Diag
     });
     console.log(`${new Date().toISOString()} cleanup_completed articleId=${lease.articleId} runId=${result.runId}`);
     return { revisionId: result.revisionId, inputHash: result.inputHash, runId: result.runId,
-      result: { ...(lease.policySnapshot.promptVersion !== 'cleanup-v1' ? { readerTitle: result.result.readerTitle } : {}), ...(lease.policySnapshot.promptVersion === 'cleanup-v4' ? { repositoryOverview: result.result.repositoryOverview ?? null } : {}), decisions: result.result.decisions, categorySuggestions: result.result.categorySuggestions, topicSuggestions: result.result.topicSuggestions, retainedReasons: result.result.retainedReasons },
+      result: { ...(lease.policySnapshot.promptVersion !== 'cleanup-v1' ? { readerTitle: result.result.readerTitle } : {}), ...(['cleanup-v4', 'cleanup-v5'].includes(lease.policySnapshot.promptVersion) ? { repositoryOverview: result.result.repositoryOverview ?? null } : {}), decisions: result.result.decisions, categorySuggestions: result.result.categorySuggestions, topicSuggestions: result.result.topicSuggestions, retainedReasons: result.result.retainedReasons },
       assessments: result.result.assessments, provenance: result.provenance };
   };
 }

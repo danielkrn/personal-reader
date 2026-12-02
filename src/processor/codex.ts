@@ -16,9 +16,9 @@ export interface CleanupResult {
 export interface CodexPreflight { ready: boolean; reason: string; version?: string; executable?: string; checks?: { requirement: string; status: 'supported' | 'unsupported' | 'unverified'; evidence: string }[] }
 const MAX_JOB_MS = 10 * 60_000;
 function schemaForPromptVersion(promptVersion: string) {
-  if (promptVersion !== 'cleanup-v1' && promptVersion !== 'cleanup-v2' && promptVersion !== 'cleanup-v3' && promptVersion !== 'cleanup-v4') throw new Error('cleanup_policy_snapshot_unavailable');
+  if (promptVersion !== 'cleanup-v1' && promptVersion !== 'cleanup-v2' && promptVersion !== 'cleanup-v3' && promptVersion !== 'cleanup-v4' && promptVersion !== 'cleanup-v5') throw new Error('cleanup_policy_snapshot_unavailable');
   const hasReaderTitle = promptVersion !== 'cleanup-v1';
-  const hasRepositoryOverview = promptVersion === 'cleanup-v4';
+  const hasRepositoryOverview = promptVersion === 'cleanup-v4' || promptVersion === 'cleanup-v5';
   return { type: 'object', additionalProperties: false, required: ['decisions', 'assessments', 'categorySuggestions', 'topicSuggestions', ...(hasReaderTitle ? ['readerTitle'] : []), ...(hasRepositoryOverview ? ['repositoryOverview'] : [])], properties: {
   ...(hasReaderTitle ? { readerTitle: { type: ['string', 'null'], maxLength: 120 } } : {}),
   ...(hasRepositoryOverview ? { repositoryOverview: { type: ['object', 'null'], additionalProperties: false, required: ['text', 'sourceBlockIds', 'imageBlockIds'], properties: {

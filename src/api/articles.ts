@@ -87,7 +87,7 @@ async function loadCurrentRepositoryOverviewRuns(db: D1Database, articleIds: str
       JOIN article_versions v ON v.id = a.current_version_id AND v.article_id = a.id
       JOIN analysis_runs run ON run.revision_id = v.id AND run.input_hash = v.input_hash
       WHERE a.id IN (${placeholders}) AND run.stage = 'cleanup' AND run.status = 'accepted'
-        AND json_extract(run.provenance_json, '$.promptVersion') = 'cleanup-v4'
+        AND json_extract(run.provenance_json, '$.promptVersion') IN ('cleanup-v4', 'cleanup-v5')
       ORDER BY a.id, run.created_at DESC, run.id DESC`).bind(...batch).all<CurrentOverviewRow>();
     for (const row of rows.results) grouped.set(row.article_id, [...(grouped.get(row.article_id) ?? []), { result_json: row.result_json }]);
   }
@@ -109,7 +109,7 @@ export async function listArticles(db: D1Database, includeArchived: boolean, que
         AND instr(lower(json_extract(${alias}.result_json, '$.readerTitle')), lower(?)) > 0) OR EXISTS (
           SELECT 1 FROM analysis_runs overview_run
           WHERE overview_run.revision_id = v.id AND overview_run.input_hash = v.input_hash AND overview_run.stage = 'cleanup' AND overview_run.status = 'accepted'
-            AND json_extract(overview_run.provenance_json, '$.promptVersion') = 'cleanup-v4'
+            AND json_extract(overview_run.provenance_json, '$.promptVersion') IN ('cleanup-v4', 'cleanup-v5')
             AND json_type(overview_run.result_json, '$.repositoryOverview.text') = 'text'
             AND instr(lower(json_extract(overview_run.result_json, '$.repositoryOverview.text')), lower(?)) > 0))`;
   });
@@ -183,7 +183,7 @@ export async function getArticle(db: D1Database, id: string, factCheckEnabled = 
   const cleanup = analyses.results.find((run) => run.stage === 'cleanup');
   const overviewRuns = await db.prepare(`SELECT run.id, run.provenance_json, run.result_json FROM analysis_runs run
     WHERE run.revision_id = ? AND run.input_hash = ? AND run.stage = 'cleanup' AND run.status = 'accepted'
-      AND json_extract(run.provenance_json, '$.promptVersion') = 'cleanup-v4'
+      AND json_extract(run.provenance_json, '$.promptVersion') IN ('cleanup-v4', 'cleanup-v5')
     ORDER BY run.created_at DESC, run.id DESC`).bind(row.version_id, row.input_hash).all<RepositoryOverviewRun>();
   const acceptedRepositoryOverview = resolveRepositoryOverview({ document_json: row.document_json, source_url: row.source_url, canonical_url: row.canonical_url }, overviewRuns.results);
   if (cleanup) {

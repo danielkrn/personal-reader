@@ -98,6 +98,10 @@ describe('cleanup context contract', () => {
     const ordinary: ArticleDocument = { blocks: repositoryDoc.blocks, repository: { ...repository, url: 'https://github.com/different/root', name: 'different/root' } };
     const ordinaryPacket = buildArticleInput(lease('A', 'rA', 'hash'), ordinary, v4, { sourceUrl: 'https://example.test/article' });
     expect(ordinaryPacket.document.blocks).toHaveLength(3);
+    const v5 = { ...v4, version: 'reader-policy-v5', promptVersion: 'cleanup-v5' };
+    const v5Packet = buildArticleInput(lease('A', 'rA', 'hash'), repositoryDoc, v5, { sourceUrl: 'https://github.com/acme/widget?tab=readme-ov-file' });
+    expect(v5Packet.document.blocks.map((block) => block.id)).toEqual(['README', 'logo']);
+    expect(v5Packet.policyVersion).toBe('reader-policy-v5');
   });
 
   it('uses a fresh ephemeral exec invocation and never a resume/fork/last argument', () => {

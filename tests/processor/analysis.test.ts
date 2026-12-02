@@ -45,10 +45,12 @@ describe('cleanup output validation', () => {
   it('requires and validates nullable v2/v3 reader titles while v1 results remain readable', () => {
     const v2 = { ...input, promptVersion: 'cleanup-v2' };
     const v3 = { ...input, promptVersion: 'cleanup-v3' };
+    const v5 = { ...input, promptVersion: 'cleanup-v5' };
     expect(validateAnalysis(input, { decisions: [], assessments: [], categorySuggestions: [], topicSuggestions: [] }).readerTitle).toBeNull();
     expect(validateAnalysis(v2, { decisions: [], assessments: [], categorySuggestions: [], topicSuggestions: [], readerTitle: null }).readerTitle).toBeNull();
     expect(validateAnalysis(v2, { decisions: [], assessments: [], categorySuggestions: [], topicSuggestions: [], readerTitle: 'Useful concise title' }).readerTitle).toBe('Useful concise title');
     expect(validateAnalysis(v3, { decisions: [], assessments: [], categorySuggestions: [], topicSuggestions: [], readerTitle: 'Useful concise title' }).readerTitle).toBe('Useful concise title');
+    expect(validateAnalysis(v5, { decisions: [], assessments: [], categorySuggestions: [], topicSuggestions: [], readerTitle: 'Useful concise title', repositoryOverview: null }).readerTitle).toBe('Useful concise title');
     expect(() => validateAnalysis(v2, { decisions: [], assessments: [], categorySuggestions: [], topicSuggestions: [] })).toThrow('analysis_invalid');
     expect(validateAnalysis(v3, { decisions: [], assessments: [], categorySuggestions: [], topicSuggestions: [], readerTitle: '😀'.repeat(120) }).readerTitle).toBe('😀'.repeat(120));
     for (const readerTitle of ['', ' title ', 'line one\nline two', 'x'.repeat(121), '😀'.repeat(121), 'bad\u0001title']) {
@@ -56,11 +58,13 @@ describe('cleanup output validation', () => {
     }
   });
 
-  it('restores only an exact source-title author segment to v3 reader titles', () => {
+  it('restores exact source-title author segments for v3/v4 while v5 leaves attribution to title selection', () => {
     const v3: ArticleModelInput = { ...input, promptVersion: 'cleanup-v3', metadata: { title: 'Source title | Dr. example Author · 29 comments', author: 'Dr. Example Author' } };
     const output = { decisions: [], assessments: [], categorySuggestions: [], topicSuggestions: [], readerTitle: 'AI terms every product manager should know' };
     const result = validateAnalysis(v3, output);
     expect(result.readerTitle).toBe('AI terms every product manager should know | Dr. example Author');
+    const v5 = { ...v3, promptVersion: 'cleanup-v5' };
+    expect(validateAnalysis(v5, { ...output, repositoryOverview: null }).readerTitle).toBe(output.readerTitle);
 
     const repeated = validateAnalysis(v3, { ...output, readerTitle: result.readerTitle });
     expect(repeated.readerTitle).toBe(result.readerTitle);
@@ -87,6 +91,7 @@ describe('cleanup output validation', () => {
       text: 'Widget turns notes into diagrams.', sourceBlockIds: ['description'], imageBlockIds: ['image'],
     } };
     expect(validateAnalysis(repository, payload).repositoryOverview).toEqual(payload.repositoryOverview);
+    expect(validateAnalysis({ ...repository, promptVersion: 'cleanup-v5' }, payload).repositoryOverview).toEqual(payload.repositoryOverview);
     for (const bad of [
       { ...payload, repositoryOverview: { ...payload.repositoryOverview, sourceBlockIds: ['unrelated'] } },
       { ...payload, repositoryOverview: { ...payload.repositoryOverview, imageBlockIds: ['description'] } },

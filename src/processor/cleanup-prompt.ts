@@ -5,6 +5,7 @@ const PROMPT_FILES: Record<string, string> = {
   'cleanup-v2': 'cleanup-v2.md',
   'cleanup-v3': 'cleanup-v3.md',
   'cleanup-v4': 'cleanup-v4.md',
+  'cleanup-v5': 'cleanup-v5.md',
 };
 
 /** Load the exact prompt named by the queued job's frozen version. */
